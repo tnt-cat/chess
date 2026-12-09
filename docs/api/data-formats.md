@@ -82,33 +82,56 @@
 `Data.puzzleProgress()` → `{demo:false, rating, solved, failed, history:[{id, solved, date, before, after, puzzleRating, themes}], summary}`.
 Рейтинг задач — эксперимент: простой Elo (старт 800, K = 32); позже Glicko-2 (бриф §2.2).
 
-## Evolution Core (демо до этапов 5–7)
+## Evolution Core и Sandbox (настоящие с Rust-сервером; без сервера — демо)
+
+Настоящие данные приходят с сервера (`docs/api/lab.md`); если сервера нет (статическая копия сайта) —
+демо из `web/demo/evolution.json` с `demo: true`. Форматы одинаковые, у настоящих есть дополнительные поля.
+
+`await Data.lab()` → `{demo, running, pausing, progress, defaults, puzzles, threads, generations, sandbox}`
+(без сервера: `{demo:true, unavailable:true, …}`).
+`progress` = `{stage:'tournament'|'arenas'|'recovery'|'done', matches:{done, estimate}, arenas:{done,total}, recovery:{done,total}, games}`.
 
 `await Data.bots()` → `{demo, bots:[бот]}`; `await Data.bot(id)` → `{demo, …бот}` или `null`.
 ```text
-бот = { id, name, version,
-        generation: { born:'G1', active:'G1' },
-        bracket: 'UB'|'LB1'|'LB2'|'LB3'|null, status: 'active'|'eliminated'|'archived',
-        elo: { value, interval:[низ, верх], kind:'internal', limit:'nodes:20000' },
-        titles: [ { code, place:1|2|3, scope:'generation'|'absolute', generation, active:bool, date } ],
+бот = { id, name, version, kind:'genesis'|'descendant'|'mutant'|'recovered'|'sandbox',
+        generation: { born:'G1'|null, active:'G3'|null },
+        bracket: 'UB'|'LB1'|'LB2'|'LB3'|null,
+        status: 'active'|'eliminated'|'archived'|'genesis'|'sandbox',
+        elo: { value, interval:[низ, верх], kind:'internal', limit:'nodes:5000' } | null,
+        titles: [ { code, place:1|2|3, scope:'generation', generation:'G1', active:bool, provisional:bool, value } ],
         skills: [ { code, score:0–100, interval:[низ, верх], n } ],   // n — число испытаний
-        parent: id|null, teachers:[id], mutations:[текст],
-        weights: 'kept'|'metadata-only', playable: bool }
+        parent: id|null, teachers:[id], mutations:[текст], notes:[текст],
+        genes: {…30 чисел…}, weights:'kept', playable:true, createdAt }
 ```
-`elo.kind: 'internal'` — внутренний рейтинг движков, **не** рейтинг Chess.com (бриф §2.2).
+`elo.kind: 'internal'` — внутренний рейтинг движков (якорь GENESIS-000 = 1500), **не** рейтинг Chess.com.
+Название титула для показа: одиночный на 1-м месте — «Alpha Oracle», 2-е и 3-е — «Oracle II», «Oracle III»;
+остальные — название + II/III. `provisional` — предварительный (порог ещё калибруется).
 
-`await Data.generations()` → `{demo, generations:[{id, status, mode:'lite'|'standard', size, startedAt, finishedAt,
-tournament, champion, alpha, dataset}]}`; `status`: `planned` | `running` | `finished`.
+`await Data.generations()` → `{demo, generations:[{id, status:'running'|'paused'|'finished', stage, mode:'lite', size,
+startedAt, finishedAt, tournament:'T-G1', champion, alpha:null, dataset, limit, progress}]}`.
 
-`await Data.tournament(id)` → `{demo, id, generation, format:'triple-elimination', status, limit, participants:[id],
-matches:[матч], champion}` или `null`:
+`await Data.generation(id)` (только сервер) → `{summary, settings, seed, participants:[{id, name, role, elo, skills}],
+arenas:[{code, mode:'tasks'|'games', available, reason, n, items}], titles, titleNotes, recovery:[{original, recovered,
+diagnosis, vsOriginal, swissPoints, games}], swiss:[матч], log}`.
+
+`await Data.tournament(id)` → `{demo, id, generation, format:'triple-elimination', lives, status, limit, participants:[id],
+names:{id:имя}, losses:{id:число}, matches:[матч], champion}`:
 ```text
 матч = { id, round, bracket:'UB'|'LB1'|'LB2'|'LB3'|'FINAL', a, b,
-         status:'planned'|'running'|'finished', winner:id|null,
-         games:[ {white, black, result} ] }
+         status:'planned'|'finished', winner:id|null, points:[a, b],
+         decidedBy:'games'|'tiebreak'|'seed',      // seed — административное правило, показать пометкой
+         games:[ {id, white, black, result, reason} ] }
 ```
-Матч — две партии (каждый бот по разу белыми); победитель — по сумме очков, тай-брейк по регламенту (бриф §8).
+
+`await Data.game(id)` → `{white, black, whiteName, blackName, context, start, prelude:[UCI], moves:[UCI], result, reason}` —
+для просмотра партии: позиция `start`, затем `prelude` (дебют или первый ход задачи), затем `moves`.
+
+Управление (только владелец, с сервера): `Data.labStart({size, nodes, lives})`, `Data.labPause()`.
+
+Sandbox (только сервер): `Data.sandbox()`, `Data.sandboxBot({parent, name, genes})`,
+`Data.sandboxJob({kind, bots, gamesPerPair, nodes})`, `Data.sandboxStop()`, `Data.sandboxSettings({trainingAllowed})`.
+Ошибки — исключение с текстом от сервера (по-русски, можно показывать).
 
 ## Позже (форматы появятся на своих этапах)
 Трансляция партий (WebSocket), Hall of Fame, родословная (`nodes` и `edges` с `kind: parent|teacher`),
-Time Machine, аккаунты и рейтинг с людьми, Sandbox.
+Time Machine, аккаунты и рейтинг с людьми.

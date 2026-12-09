@@ -3,11 +3,12 @@
 //! check extension, repetition and fifty-move draws.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chess_core::{Game, Move, Position};
 
-use crate::eval::{evaluate, value};
+use crate::eval::{value, Evaluator};
 
 pub const MATE: i32 = 32_000;
 const MATE_BOUND: i32 = MATE - 1_000;
@@ -88,11 +89,17 @@ pub struct Searcher {
     stopped: bool,
     start: Instant,
     limits: Limits,
+    eval: Arc<Evaluator>,
 }
 
 impl Searcher {
     /// `table_mb`: transposition table size in megabytes (at least one entry).
     pub fn new(table_mb: usize) -> Searcher {
+        Searcher::with_evaluator(table_mb, Arc::new(Evaluator::default()))
+    }
+
+    /// A searcher that judges positions with `eval` (an Evolution Core bot's genes).
+    pub fn with_evaluator(table_mb: usize, eval: Arc<Evaluator>) -> Searcher {
         let entries = (table_mb.max(1) * 1024 * 1024 / std::mem::size_of::<Entry>()).next_power_of_two() / 2;
         Searcher {
             table: vec![Entry::default(); entries.max(1024)],
@@ -104,6 +111,7 @@ impl Searcher {
             stopped: false,
             start: Instant::now(),
             limits: Limits::default(),
+            eval,
         }
     }
 
@@ -156,7 +164,7 @@ impl Searcher {
         }
         Some(outcome.unwrap_or(Outcome {
             best: first,
-            score: Score::Cp(evaluate(&root)),
+            score: Score::Cp(self.eval.evaluate(&root)),
             depth: 0,
             nodes: self.nodes,
             pv: vec![first],
@@ -204,7 +212,7 @@ impl Searcher {
             return self.quiesce(p, alpha, beta, ply, stop);
         }
         if ply >= MAX_PLY - 2 {
-            return evaluate(p);
+            return self.eval.evaluate(p);
         }
 
         let index = key as usize & (self.table.len() - 1);
@@ -287,12 +295,12 @@ impl Searcher {
         }
         self.nodes += 1;
         if ply >= MAX_PLY - 2 {
-            return evaluate(p);
+            return self.eval.evaluate(p);
         }
         let in_check = p.in_check();
         let mut best = -INF;
         if !in_check {
-            best = evaluate(p);
+            best = self.eval.evaluate(p);
             if best >= beta {
                 return best;
             }

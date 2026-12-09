@@ -80,12 +80,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chess-evolution"
+version = "0.1.0"
+dependencies = [
+ "chess-core",
+ "chess-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chess-server"
 version = "0.1.0"
 dependencies = [
  "axum",
  "chess-core",
  "chess-engine",
+ "chess-evolution",
  "http-body-util",
  "serde",
  "serde_json",

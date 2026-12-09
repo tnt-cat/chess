@@ -25,8 +25,8 @@ function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
- const bot=isBot(c), label=bot?'Chess Engine':(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
- return avatar(bot)+'<div><strong>'+label+'</strong><small>'+(bot?'Свой движок · '+levelName(game.level):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
+ const bot=isBot(c), label=bot?(game?.labBot?escapeText(game.labBot.name):'Chess Engine'):(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
+ return avatar(bot)+'<div><strong>'+label+'</strong><small>'+ (bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
  const last=board.history({verbose:true}).at(-1), legal=selected&&prefs.hints?board.moves({square:selected,verbose:true}):[]
@@ -41,7 +41,7 @@ function draw(){
 function setup(){
  const choices=(label,values)=>'<h3>'+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
  return '<h2>Новая партия</h2><div class="row">'+opt('mode-bot',icon('bot')+'С ботом',mode==='bot')+opt('mode-local',icon('people')+'Вдвоём',mode==='local')+'</div>'+
- (mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
+ (mode==='bot'&&labBot?'<div class="info">'+avatar(true)+'<div><b>'+escapeText(labBot.name)+'</b><small>Бот лаборатории (Evolution Core / Sandbox)</small></div></div>'+btn('unbot','Выбрать обычный уровень','option'):mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
  '<p>У каждого игрока свой запас времени. Секунды после хода не добавляются.</p>'+
  choices('Пуля',[1,2])+choices('Блиц',[3,5])+choices('Рапид',[10,15,30])+
  '<div class="row extra">'+opt('time-0','Без времени',time===0)+opt('custom','Своё время',time===-1)+'</div>'+
@@ -144,7 +144,7 @@ function clocks(){
  }
 }
 function adapt(score){
- if(game.mode!=='bot'||game.imported||!prefs.adaptive||score==='1/2-1/2')return
+ if(game.mode!=='bot'||game.imported||game.labBot||!prefs.adaptive||score==='1/2-1/2')return
  const won=(score==='1-0')===(game.human==='w'),next=Math.min(5,Math.max(1,(game.level||1)+(won?1:-1)))
  if(next===game.level)return
  level=prefs.level=next;save('prefs',prefs)
@@ -183,7 +183,7 @@ function begin(source){
  screen='play';showResult=false
  const human=side==='r'?(Math.random()<.5?'w':'b'):side,initial=source?0:(time===-1?customMinutes:time)*60000
  const moves=source?.history()||[],start=source?.history({verbose:true})[0]?.before||source?.fen()||ChessCore.DEFAULT_POSITION
- game={level,scale:2,imported:!!source,mode:source?'local':mode,human:source?'w':human,start,moves,initial,w:initial,b:initial,inc:0,since:0,turn:source?.turn()||'w'}
+ game={level,scale:2,labBot:!source&&mode==='bot'&&labBot?{...labBot}:null,imported:!!source,mode:source?'local':mode,human:source?'w':human,start,moves,initial,w:initial,b:initial,inc:0,since:0,turn:source?.turn()||'w'}
  cursor=moves.length;flipped=game.human==='b';rebuild();adjudicate()
 }
 function move(m){
@@ -222,7 +222,7 @@ async function schedule(){
  const timer=setTimeout(()=>job.controller.abort(),12000),started=performance.now()
  try{
   const moves=full().history({verbose:true}).map(m=>m.from+m.to+(m.promotion||''))
-  const response=await fetch('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:game.start||ChessCore.DEFAULT_POSITION,moves,level:game.level||1}),signal:job.controller.signal})
+  const response=await fetch('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:game.start||ChessCore.DEFAULT_POSITION,moves,...(game.labBot?{bot:game.labBot.id}:{level:game.level||1})}),signal:job.controller.signal})
   if(!response.ok)throw Error('engine')
   const data=await response.json()
   clearTimeout(timer)
@@ -384,6 +384,7 @@ document.addEventListener('click',async e=>{
  case 'edit':return editProfile()
  case 'saveProfile':me.name=$('#nickname').value.trim()||'Игрок';me.country=$('#country').value.trim();me.avatar=$('#avatar').value;save('player',me);render();return profile()
  case 'custom':time=-1;break
+ case 'unbot':labBot=null;break
  case 'retryBot':botError='';break
  case 'resume':screen='play';cursor=game.moves.length;reviewOpen=!!game.result;showResult=false;rebuild();break
  case 'level':level=prefs.level=+v;save('prefs',prefs);break
@@ -426,8 +427,8 @@ document.addEventListener('click',async e=>{
  case 'promote':dialog.close();return move({from:selected,to:dialog.dataset.to,promotion:v})
  case 'resign':if(confirm('Сдаться и завершить партию?')&&tick())win(other(game.mode==='bot'?game.human:game.turn),'сдача');return
  case 'draw':if(confirm('Завершить партию вничью по соглашению?')&&tick())finish('Ничья по соглашению','1/2-1/2');return
- case 'core':return modal('Evolution Core','<p>Официальный отбор моделей ещё не запущен.</p><h3>Первое поколение · GENESIS</h3><p>Здесь появятся трансляции партий, сетки отбора, испытания навыков и родословные ботов.</p><p>Чемпионы пока не определены.</p>')
- case 'lab':return modal('Sandbox','<p>Лаборатория ботов и экспериментальные турниры появятся после подключения движка.</p><p>Результаты отделены от Evolution Core. Передача партий в обучение выключена.</p>')
+ case 'core':dialog.close();screen='core';break
+ case 'lab':dialog.close();screen='sandbox';break
  case 'profile':return profile()
  case 'archive':return historyDialog()
  case 'record':return replaceGame(()=>{

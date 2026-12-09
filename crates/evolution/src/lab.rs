@@ -1,0 +1,1670 @@
+//! The laboratory: Evolution Core generations and Sandbox jobs, saved to disk.
+//!
+//! One generation (brief §7, Lite mode):
+//! 1. composition: G1 = mutations of GENESIS-000; later ones = elite originals, skill specialists,
+//!    recovered versions, experimental mutants and descendants (with or without teachers);
+//! 2. main tournament (bracket.rs), node limits, fixed openings, tie-break pairs;
+//! 3. skill arenas for every bot (arenas.rs), then internal Elo and titles;
+//! 4. Recovery for every eliminated bot: a new version, a match against its original and a Swiss event.
+//!
+//! State is written atomically (temporary file + rename) to `dir`: bots.json, G<n>.json,
+//! sandbox.json. Unfinished matches are replayed from the start after a restart; finished
+//! ones are never replayed or counted twice. A run continues only when the owner presses
+//! "continue" (no automatic CPU use after a restart).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use chess_engine::eval::Evaluator;
+
+use crate::arenas::{self, Mode, Puzzle, SkillPlan};
+use crate::bracket::{self, Next, Played};
+use crate::elo;
+use crate::genes::{Genes, GROUPS};
+use crate::names::{clean_name, slug, NAMES};
+use crate::openings;
+use crate::play::{play_game, solve_puzzle, GameRecord};
+use crate::rng::Rng;
+use crate::titles::{self, Award, SkillScore};
+
+pub const GENESIS: &str = "genesis-000";
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+const MAX_SANDBOX_JOBS: usize = 100;
+const MAX_SANDBOX_GAMES: usize = 3000;
+
+pub fn now_iso() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+// ---------------------------------------------------------------- data
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    /// genesis, descendant, mutant, recovered or sandbox. Originals keep their id between generations.
+    pub kind: String,
+    pub born: u32,
+    pub parent: Option<String>,
+    pub teachers: Vec<String>,
+    pub mutations: Vec<String>,
+    pub notes: Vec<String>,
+    pub genes: Genes,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub size: usize,
+    /// Nodes per move in every official game and task.
+    pub nodes: u64,
+    /// Losses that knock a bot out: 3 (UB, LB1, LB2) or 4 (with LB3).
+    pub lives: u32,
+    pub arena_tasks: usize,
+    pub arena_games: usize,
+    pub tiebreak_pairs: u32,
+    pub recovery_rounds: u32,
+    pub max_plies: usize,
+    pub arena_plies: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            size: 16,
+            nodes: 5_000,
+            lives: 3,
+            arena_tasks: 30,
+            arena_games: 10,
+            tiebreak_pairs: 2,
+            recovery_rounds: 3,
+            max_plies: 240,
+            arena_plies: 120,
+        }
+    }
+}
+
+impl Settings {
+    /// Owner-provided settings, limited to safe ranges.
+    pub fn clamped(mut self) -> Settings {
+        self.size = self.size.clamp(4, 64);
+        self.nodes = self.nodes.clamp(500, 100_000);
+        self.lives = self.lives.clamp(3, 4);
+        self.arena_tasks = self.arena_tasks.clamp(4, 100);
+        self.arena_games = self.arena_games.clamp(2, 40);
+        self.tiebreak_pairs = self.tiebreak_pairs.min(5);
+        self.recovery_rounds = self.recovery_rounds.clamp(1, 9);
+        self.max_plies = self.max_plies.clamp(60, 600);
+        self.arena_plies = self.arena_plies.clamp(20, 300);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameEntry {
+    pub id: String,
+    pub white: String,
+    pub black: String,
+    /// What the game was: "M3 · партия 1", "attack · задача abc12"…
+    pub context: String,
+    #[serde(flatten)]
+    pub record: GameRecord,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchEntry {
+    pub id: String,
+    pub round: u32,
+    pub bracket: String,
+    pub a: String,
+    pub b: String,
+    /// planned or finished.
+    pub status: String,
+    pub games: Vec<String>,
+    pub points: [f64; 2],
+    pub winner: Option<String>,
+    /// games, tiebreak or seed (the administrative rule: the higher seed goes through).
+    pub decided_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaEntry {
+    pub bot: String,
+    pub skill: String,
+    pub item: usize,
+    pub points: f64,
+    pub game: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillResult {
+    pub code: String,
+    pub score: f64,
+    pub interval: [f64; 2],
+    pub n: usize,
+    pub points: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EloEntry {
+    pub value: f64,
+    pub interval: [f64; 2],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryEntry {
+    pub original: String,
+    pub recovered: String,
+    pub diagnosis: String,
+    /// Points of the new version in two games against its original (None until played).
+    pub vs_original: Option<f64>,
+    pub games: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Generation {
+    pub number: u32,
+    pub id: String,
+    pub mode: String,
+    /// running, paused or finished.
+    pub status: String,
+    /// tournament, arenas, recovery or done.
+    pub stage: String,
+    pub seed: u64,
+    pub settings: Settings,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub participants: Vec<String>,
+    pub roles: BTreeMap<String, String>,
+    pub matches: Vec<MatchEntry>,
+    pub champion: Option<String>,
+    pub arena_plan: Vec<SkillPlan>,
+    pub arena: Vec<ArenaEntry>,
+    pub skills: BTreeMap<String, Vec<SkillResult>>,
+    pub elo: BTreeMap<String, EloEntry>,
+    pub titles: Vec<Award>,
+    pub title_notes: Vec<String>,
+    pub recovery: Vec<RecoveryEntry>,
+    /// Swiss event of the recovered versions (bracket "REC").
+    pub swiss: Vec<MatchEntry>,
+    pub games: Vec<GameEntry>,
+    pub log: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobPair {
+    pub a: String,
+    pub b: String,
+    pub points: [f64; 2],
+    pub games: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    /// match or tournament.
+    pub kind: String,
+    /// queued, running, finished or stopped.
+    pub status: String,
+    pub bots: Vec<String>,
+    pub games_per_pair: u32,
+    pub nodes: u64,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    pub pairs: Vec<JobPair>,
+    /// Copied from the Sandbox setting when the job was created. Sandbox games never count
+    /// for Evolution Core; with the switch on they may only be offered to the (future) data check.
+    pub training_allowed: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sandbox {
+    pub training_allowed: bool,
+    pub jobs: Vec<Job>,
+    pub games: Vec<GameEntry>,
+    pub next_job: u64,
+    pub next_game: u64,
+}
+
+#[derive(Default)]
+struct State {
+    bots: BTreeMap<String, Bot>,
+    generations: Vec<Generation>,
+    sandbox: Sandbox,
+}
+
+// ---------------------------------------------------------------- the lab
+
+pub struct Lab {
+    dir: PathBuf,
+    puzzles: Vec<Puzzle>,
+    threads: usize,
+    state: Mutex<State>,
+    stop: AtomicBool,
+    running: AtomicBool,
+    sandbox_stop: AtomicBool,
+    sandbox_running: AtomicBool,
+    last_save: Mutex<Instant>,
+}
+
+#[derive(Debug)]
+pub struct LabError(pub String);
+
+impl std::fmt::Display for LabError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn err<T>(text: impl Into<String>) -> Result<T, LabError> {
+    Err(LabError(text.into()))
+}
+
+fn write_atomic(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(value)?)?;
+    std::fs::rename(tmp, path)
+}
+
+impl Lab {
+    /// Opens (or creates) the lab in `dir`, with puzzles from `puzzles_dir` for the arenas.
+    pub fn open(dir: &Path, puzzles_dir: &Path, threads: usize) -> std::io::Result<Arc<Lab>> {
+        std::fs::create_dir_all(dir)?;
+        let mut state = State::default();
+        if let Ok(text) = std::fs::read_to_string(dir.join("bots.json")) {
+            state.bots = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+        }
+        for n in 1.. {
+            let Ok(text) = std::fs::read_to_string(dir.join(format!("G{n}.json"))) else { break };
+            let mut g: Generation = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+            if g.status == "running" {
+                g.status = "paused".into();
+                g.log.push(format!("{} сервер перезапущен, поколение на паузе", now_iso()));
+            }
+            state.generations.push(g);
+        }
+        if let Ok(text) = std::fs::read_to_string(dir.join("sandbox.json")) {
+            state.sandbox = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+            for job in &mut state.sandbox.jobs {
+                if job.status == "running" {
+                    job.status = "queued".into();
+                    job.pairs.clear();
+                }
+            }
+        }
+        state.bots.entry(GENESIS.into()).or_insert_with(|| Bot {
+            id: GENESIS.into(),
+            name: "GENESIS-000".into(),
+            kind: "genesis".into(),
+            born: 0,
+            parent: None,
+            teachers: Vec::new(),
+            mutations: Vec::new(),
+            notes: vec!["Общая основа: оценка движка с весами по умолчанию. Постоянный соперник арен и якорь рейтинга (1500).".into()],
+            genes: Genes::default(),
+            created_at: now_iso(),
+        });
+        let lab = Arc::new(Lab {
+            dir: dir.to_path_buf(),
+            puzzles: arenas::load_puzzles(puzzles_dir),
+            threads: threads.clamp(1, 16),
+            state: Mutex::new(state),
+            stop: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            sandbox_stop: AtomicBool::new(false),
+            sandbox_running: AtomicBool::new(false),
+            last_save: Mutex::new(Instant::now()),
+        });
+        lab.save_all(&lab.lock());
+        if lab.lock().sandbox.jobs.iter().any(|j| j.status == "queued") {
+            lab.clone().spawn_sandbox();
+        }
+        Ok(lab)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save_all(&self, s: &State) {
+        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
+        for g in &s.generations {
+            let _ = write_atomic(&self.dir.join(format!("G{}.json", g.number)), g);
+        }
+        let _ = write_atomic(&self.dir.join("sandbox.json"), &s.sandbox);
+    }
+
+    fn save_generation(&self, s: &State, force: bool) {
+        let mut last = self.last_save.lock().unwrap_or_else(|e| e.into_inner());
+        if !force && last.elapsed() < SAVE_EVERY {
+            return;
+        }
+        *last = Instant::now();
+        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
+        if let Some(g) = s.generations.last() {
+            let _ = write_atomic(&self.dir.join(format!("G{}.json", g.number)), g);
+        }
+    }
+
+    fn save_sandbox(&self, s: &State) {
+        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
+        let _ = write_atomic(&self.dir.join("sandbox.json"), &s.sandbox);
+    }
+
+    pub fn puzzle_count(&self) -> usize {
+        self.puzzles.len()
+    }
+
+    // ------------------------------------------------------------ control
+
+    /// Starts the next generation (or continues a paused one).
+    pub fn start(self: &Arc<Self>, settings: Option<Settings>) -> Result<String, LabError> {
+        if self.running.load(Ordering::SeqCst) {
+            return err("поколение уже идёт");
+        }
+        let id = {
+            let mut s = self.lock();
+            match s.generations.last() {
+                Some(g) if g.status != "finished" => {
+                    let id = g.id.clone();
+                    let g = s.generations.last_mut().unwrap();
+                    g.status = "running".into();
+                    g.log.push(format!("{} продолжено", now_iso()));
+                    id
+                }
+                _ => {
+                    let settings = settings.unwrap_or_default().clamped();
+                    let g = self.compose(&mut s, settings);
+                    let id = g.id.clone();
+                    s.generations.push(g);
+                    id
+                }
+            }
+        };
+        self.save_generation(&self.lock(), true);
+        self.stop.store(false, Ordering::SeqCst);
+        self.running.store(true, Ordering::SeqCst);
+        let lab = self.clone();
+        std::thread::Builder::new()
+            .name("evolution".into())
+            .spawn(move || {
+                lab.run();
+                lab.running.store(false, Ordering::SeqCst);
+            })
+            .map_err(|e| LabError(e.to_string()))?;
+        Ok(id)
+    }
+
+    /// Asks the running generation to pause after the current games (they are replayed later).
+    pub fn pause(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the generation thread stops (tests).
+    pub fn wait(&self) {
+        while self.is_running() || self.sandbox_running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // ------------------------------------------------------------ composition
+
+    fn new_bot(s: &mut State, name_seed: usize, kind: &str, born: u32, parent: &str, genes: Genes) -> String {
+        let base = NAMES[name_seed % NAMES.len()];
+        let mut name = base.to_string();
+        let mut n = 1;
+        while s.bots.contains_key(&slug(&name)) {
+            n += 1;
+            name = format!("{base} {n}");
+        }
+        let id = slug(&name);
+        s.bots.insert(
+            id.clone(),
+            Bot {
+                id: id.clone(),
+                name,
+                kind: kind.into(),
+                born,
+                parent: Some(parent.into()),
+                teachers: Vec::new(),
+                mutations: Vec::new(),
+                notes: Vec::new(),
+                genes,
+                created_at: now_iso(),
+            },
+        );
+        id
+    }
+
+    fn compose(&self, s: &mut State, settings: Settings) -> Generation {
+        let number = s.generations.len() as u32 + 1;
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ u64::from(number);
+        let mut rng = Rng::new(seed);
+        let mut roles = BTreeMap::new();
+        let mut participants: Vec<String> = Vec::new();
+        let size = settings.size;
+        let name_start = rng.below(NAMES.len());
+        let mut name_index = name_start;
+        let mut next_name = || {
+            name_index += 1;
+            name_index
+        };
+        let mut seeding: HashMap<String, f64> = HashMap::new();
+        match s.generations.last().cloned() {
+            None => {
+                // G1: independent mutations of the shared base; no assigned specialisations.
+                let genesis = s.bots[GENESIS].genes;
+                for _ in 0..size {
+                    let mut genes = genesis;
+                    let notes = genes.mutate(&mut rng, 0.35);
+                    let id = Lab::new_bot(s, next_name(), "descendant", number, GENESIS, genes);
+                    s.bots.get_mut(&id).unwrap().mutations = notes;
+                    roles.insert(id.clone(), "descendant".into());
+                    participants.push(id);
+                }
+                rng.shuffle(&mut participants);
+            }
+            Some(prev) => {
+                let places = final_places(&prev);
+                let elo_of = |id: &str| prev.elo.get(id).map(|e| e.value).unwrap_or(1500.0);
+                let quota = |share: f64| ((size as f64 * share).round() as usize).max(1);
+                let (elite_n, special_n, rec_n, exp_n) = (quota(0.15), quota(0.15), quota(0.05), quota(0.10));
+                let add = |id: &str, role: &str, participants: &mut Vec<String>, roles: &mut BTreeMap<String, String>| {
+                    if participants.len() < size && !participants.iter().any(|p| p == id) {
+                        participants.push(id.to_string());
+                        roles.insert(id.to_string(), role.to_string());
+                    }
+                };
+                for id in places.iter().take(elite_n) {
+                    add(id, "original", &mut participants, &mut roles);
+                }
+                let mut specialists: Vec<&Award> = prev.titles.iter().filter(|a| titles::SINGLE.iter().any(|(_, t)| *t == a.code)).collect();
+                specialists.sort_by_key(|a| a.place);
+                let before = participants.len();
+                for a in specialists {
+                    if participants.len() - before >= special_n {
+                        break;
+                    }
+                    add(&a.bot, "specialist", &mut participants, &mut roles);
+                }
+                let mut recovered: Vec<&RecoveryEntry> = prev.recovery.iter().collect();
+                let swiss_points = |id: &str| -> f64 {
+                    prev.swiss.iter().filter(|m| m.status == "finished").map(|m| if m.a == id { m.points[0] } else if m.b == id { m.points[1] } else { 0.0 }).sum()
+                };
+                recovered.sort_by(|a, b| {
+                    swiss_points(&b.recovered)
+                        .partial_cmp(&swiss_points(&a.recovered))
+                        .unwrap()
+                        .then(b.vs_original.unwrap_or(0.0).partial_cmp(&a.vs_original.unwrap_or(0.0)).unwrap())
+                });
+                for r in recovered.iter().take(rec_n) {
+                    add(&r.recovered, "recovered", &mut participants, &mut roles);
+                    seeding.insert(r.recovered.clone(), elo_of(&r.original));
+                }
+                let top: Vec<String> = places.iter().take((places.len() / 2).max(2)).cloned().collect();
+                let champions: Vec<String> =
+                    prev.titles.iter().filter(|a| a.place == 1 && titles::SINGLE.iter().any(|(_, t)| *t == a.code)).map(|a| a.bot.clone()).collect();
+                for _ in 0..exp_n {
+                    if participants.len() >= size {
+                        break;
+                    }
+                    let parent = top[rng.below(top.len())].clone();
+                    let mut genes = s.bots[&parent].genes;
+                    let notes = genes.mutate(&mut rng, 0.9);
+                    let id = Lab::new_bot(s, next_name(), "mutant", number, &parent, genes);
+                    s.bots.get_mut(&id).unwrap().mutations = notes;
+                    seeding.insert(id.clone(), elo_of(&parent) - 1.0);
+                    add(&id, "mutant", &mut participants, &mut roles);
+                }
+                let mut i = 0;
+                while participants.len() < size {
+                    let parent = top[i % top.len()].clone();
+                    let mut genes = s.bots[&parent].genes;
+                    let mut teachers = Vec::new();
+                    let mut notes = Vec::new();
+                    // Every other descendant learns from one or two skill champions (different
+                    // combinations); the others stay without teachers as a control.
+                    let others: Vec<&String> = champions.iter().filter(|c| **c != parent).collect();
+                    if i % 2 == 0 && !others.is_empty() {
+                        let count = 1 + (i / 2) % 2;
+                        for k in 0..count.min(others.len()) {
+                            let teacher = others[(i / 2 + k) % others.len()].clone();
+                            if teachers.contains(&teacher) {
+                                continue;
+                            }
+                            let group = GROUPS[rng.below(GROUPS.len())];
+                            genes.take_group(&s.bots[&teacher].genes, group);
+                            notes.push(format!("группа генов «{group}» от учителя {}", s.bots[&teacher].name));
+                            teachers.push(teacher);
+                        }
+                    }
+                    notes.extend(genes.mutate(&mut rng, 0.3));
+                    let id = Lab::new_bot(s, next_name(), "descendant", number, &parent, genes);
+                    let bot = s.bots.get_mut(&id).unwrap();
+                    bot.mutations = notes;
+                    bot.teachers = teachers;
+                    seeding.insert(id.clone(), elo_of(&parent) - 1.0);
+                    add(&id, "descendant", &mut participants, &mut roles);
+                    i += 1;
+                }
+                participants.sort_by(|a, b| {
+                    let ea = seeding.get(a).copied().unwrap_or_else(|| elo_of(a));
+                    let eb = seeding.get(b).copied().unwrap_or_else(|| elo_of(b));
+                    eb.partial_cmp(&ea).unwrap().then(a.cmp(b))
+                });
+            }
+        }
+        let arena_plan = arenas::plan(&self.puzzles, seed, settings.arena_tasks, settings.arena_games);
+        Generation {
+            number,
+            id: format!("G{number}"),
+            mode: "lite".into(),
+            status: "running".into(),
+            stage: "tournament".into(),
+            seed,
+            settings,
+            started_at: now_iso(),
+            finished_at: None,
+            participants,
+            roles,
+            matches: Vec::new(),
+            champion: None,
+            arena_plan,
+            arena: Vec::new(),
+            skills: BTreeMap::new(),
+            elo: BTreeMap::new(),
+            titles: Vec::new(),
+            title_notes: Vec::new(),
+            recovery: Vec::new(),
+            swiss: Vec::new(),
+            games: Vec::new(),
+            log: vec![format!("{} поколение создано", now_iso())],
+        }
+    }
+
+    // ------------------------------------------------------------ the generation run
+
+    fn evaluators(&self, ids: &[String]) -> HashMap<String, Arc<Evaluator>> {
+        let s = self.lock();
+        let mut map: HashMap<String, Arc<Evaluator>> = ids
+            .iter()
+            .filter_map(|id| s.bots.get(id).map(|b| (id.clone(), Arc::new(Evaluator::new(b.genes.weights())))))
+            .collect();
+        map.insert(GENESIS.into(), Arc::new(Evaluator::new(s.bots[GENESIS].genes.weights())));
+        map
+    }
+
+    /// Runs `units` on worker threads; `record` gets each finished one. Returns false if stopped.
+    fn parallel<T: Sync, R: Send>(&self, units: &[T], stop: &AtomicBool, work: impl Fn(&T) -> Option<R> + Sync, record: impl Fn(&T, R) + Sync) -> bool {
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..self.threads.min(units.len()).max(1) {
+                scope.spawn(|| loop {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(unit) = units.get(i) else { break };
+                    if let Some(result) = work(unit) {
+                        record(unit, result);
+                    }
+                });
+            }
+        });
+        !stop.load(Ordering::SeqCst)
+    }
+
+    fn run(self: &Arc<Self>) {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                let mut s = self.lock();
+                if let Some(g) = s.generations.last_mut() {
+                    g.status = "paused".into();
+                    g.log.push(format!("{} пауза", now_iso()));
+                }
+                self.save_generation(&s, true);
+                return;
+            }
+            let (stage, done) = {
+                let s = self.lock();
+                let g = s.generations.last().unwrap();
+                (g.stage.clone(), g.status == "finished")
+            };
+            if done {
+                return;
+            }
+            match stage.as_str() {
+                "tournament" => self.tournament_step(),
+                "arenas" => self.arenas_step(),
+                "recovery" => self.recovery_step(),
+                _ => {
+                    let mut s = self.lock();
+                    let g = s.generations.last_mut().unwrap();
+                    g.status = "finished".into();
+                    g.finished_at = Some(now_iso());
+                    g.log.push(format!("{} поколение завершено", now_iso()));
+                    self.save_generation(&s, true);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Plays a match: two games from one opening, then tie-break pairs; the seed rule last.
+    #[allow(clippy::too_many_arguments)]
+    fn play_match(
+        &self,
+        prefix: &str,
+        m: &MatchEntry,
+        seed_order: &[String],
+        evals: &HashMap<String, Arc<Evaluator>>,
+        settings: &Settings,
+        opening_seed: u64,
+        stop: &AtomicBool,
+    ) -> Option<(Vec<GameEntry>, [f64; 2], String, String)> {
+        let mut games = Vec::new();
+        let mut points = [0.0; 2];
+        let first = (Rng::derive(opening_seed, m.id.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) % openings::OPENINGS.len() as u64) as usize;
+        for pair in 0..=settings.tiebreak_pairs as usize {
+            if pair > 0 && points[0] != points[1] {
+                break;
+            }
+            let opening = openings::moves(first + pair);
+            for (white, black) in [(&m.a, &m.b), (&m.b, &m.a)] {
+                let record = play_game("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop)?;
+                let w = record.white_points();
+                if white == &m.a {
+                    points[0] += w;
+                    points[1] += 1.0 - w;
+                } else {
+                    points[1] += w;
+                    points[0] += 1.0 - w;
+                }
+                games.push(GameEntry {
+                    id: String::new(),
+                    white: white.clone(),
+                    black: black.clone(),
+                    context: format!("{prefix}{} · {}", m.id, openings::OPENINGS[(first + pair) % openings::OPENINGS.len()].0),
+                    record,
+                });
+            }
+        }
+        let (winner, decided_by) = if points[0] != points[1] {
+            (if points[0] > points[1] { m.a.clone() } else { m.b.clone() }, if games.len() > 2 { "tiebreak" } else { "games" })
+        } else {
+            let rank = |id: &String| seed_order.iter().position(|p| p == id).unwrap_or(usize::MAX);
+            (if rank(&m.a) <= rank(&m.b) { m.a.clone() } else { m.b.clone() }, "seed")
+        };
+        Some((games, points, winner, decided_by.into()))
+    }
+
+    fn store_games(g: &mut Generation, games: Vec<GameEntry>) -> Vec<String> {
+        let mut ids = Vec::new();
+        for mut game in games {
+            game.id = format!("{}-g{}", g.id, g.games.len() + 1);
+            ids.push(game.id.clone());
+            g.games.push(game);
+        }
+        ids
+    }
+
+    fn tournament_step(self: &Arc<Self>) {
+        let (planned, participants, settings, seed) = {
+            let mut s = self.lock();
+            let g = s.generations.last_mut().unwrap();
+            if !g.matches.iter().any(|m| m.status == "planned") {
+                let finished: Vec<Played> = g
+                    .matches
+                    .iter()
+                    .map(|m| Played { a: m.a.clone(), b: m.b.clone(), winner: m.winner.clone().unwrap_or_default(), round: m.round })
+                    .collect();
+                match bracket::next(&g.participants, &finished, g.settings.lives) {
+                    Next::Champion(c) => {
+                        g.champion = Some(c);
+                        g.stage = "arenas".into();
+                        g.log.push(format!("{} главный турнир окончен", now_iso()));
+                        self.save_generation(&s, true);
+                        return;
+                    }
+                    Next::Round { round, pairings } => {
+                        for p in pairings {
+                            let id = format!("M{}", g.matches.len() + 1);
+                            g.matches.push(MatchEntry {
+                                id,
+                                round,
+                                bracket: p.bracket,
+                                a: p.a,
+                                b: p.b,
+                                status: "planned".into(),
+                                games: Vec::new(),
+                                points: [0.0; 2],
+                                winner: None,
+                                decided_by: None,
+                            });
+                        }
+                    }
+                }
+                self.save_generation(&s, true);
+            }
+            let g = s.generations.last().unwrap();
+            let planned: Vec<MatchEntry> = g.matches.iter().filter(|m| m.status == "planned").cloned().collect();
+            (planned, g.participants.clone(), g.settings.clone(), g.seed)
+        };
+        let evals = self.evaluators(&participants);
+        self.parallel(
+            &planned,
+            &self.stop,
+            |m| self.play_match("", m, &participants, &evals, &settings, seed, &self.stop),
+            |m, (games, points, winner, decided_by)| {
+                let mut s = self.lock();
+                let g = s.generations.last_mut().unwrap();
+                let ids = Lab::store_games(g, games);
+                if let Some(entry) = g.matches.iter_mut().find(|x| x.id == m.id) {
+                    entry.games = ids;
+                    entry.points = points;
+                    entry.winner = Some(winner);
+                    entry.decided_by = Some(decided_by);
+                    entry.status = "finished".into();
+                }
+                self.save_generation(&s, false);
+            },
+        );
+    }
+
+    fn arenas_step(self: &Arc<Self>) {
+        #[derive(Clone)]
+        struct Unit {
+            bot: String,
+            skill: String,
+            mode: Mode,
+            item: usize,
+            puzzle: Puzzle,
+        }
+        let (units, participants, settings) = {
+            let s = self.lock();
+            let g = s.generations.last().unwrap();
+            let done: HashSet<(String, String, usize)> = g.arena.iter().map(|a| (a.bot.clone(), a.skill.clone(), a.item)).collect();
+            let mut units = Vec::new();
+            for bot in &g.participants {
+                for plan in g.arena_plan.iter().filter(|p| p.available) {
+                    for (item, puzzle) in plan.items.iter().enumerate() {
+                        if !done.contains(&(bot.clone(), plan.code.clone(), item)) {
+                            units.push(Unit { bot: bot.clone(), skill: plan.code.clone(), mode: plan.mode, item, puzzle: puzzle.clone() });
+                        }
+                    }
+                }
+            }
+            (units, g.participants.clone(), g.settings.clone())
+        };
+        let evals = self.evaluators(&participants);
+        let finished = self.parallel(
+            &units,
+            &self.stop,
+            |u| match u.mode {
+                Mode::Tasks => solve_puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop)
+                    .map(|ok| (if ok { 1.0 } else { 0.0 }, None)),
+                Mode::Games => {
+                    let prelude = vec![u.puzzle.moves[0].clone()];
+                    let solver_white = chess_core::Game::from_uci(&u.puzzle.fen, &prelude).ok()?.current().side() == chess_core::Color::White;
+                    let (w, b) = if solver_white { (&evals[&u.bot], &evals[GENESIS]) } else { (&evals[GENESIS], &evals[&u.bot]) };
+                    let record = play_game(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
+                    let points = if solver_white { record.white_points() } else { 1.0 - record.white_points() };
+                    let (white, black) = if solver_white { (u.bot.clone(), GENESIS.to_string()) } else { (GENESIS.to_string(), u.bot.clone()) };
+                    Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · задача {}", u.skill, u.puzzle.id), record })))
+                }
+            },
+            |u, (points, game)| {
+                let mut s = self.lock();
+                let g = s.generations.last_mut().unwrap();
+                let game = game.map(|game| Lab::store_games(g, vec![game]).remove(0));
+                g.arena.push(ArenaEntry { bot: u.bot.clone(), skill: u.skill.clone(), item: u.item, points, game });
+                self.save_generation(&s, false);
+            },
+        );
+        if !finished {
+            return;
+        }
+        let mut s = self.lock();
+        let g = s.generations.last_mut().unwrap();
+        Lab::score(g);
+        g.stage = "recovery".into();
+        g.log.push(format!("{} арены навыков окончены, рейтинг и титулы посчитаны", now_iso()));
+        self.save_generation(&s, true);
+    }
+
+    /// Skill scores, internal Elo and titles of a generation after its arenas.
+    fn score(g: &mut Generation) {
+        g.skills.clear();
+        for bot in &g.participants {
+            let mut list = Vec::new();
+            for plan in g.arena_plan.iter().filter(|p| p.available) {
+                let entries: Vec<&ArenaEntry> = g.arena.iter().filter(|a| &a.bot == bot && a.skill == plan.code).collect();
+                let points: f64 = entries.iter().map(|a| a.points).sum();
+                let (score, interval) = arenas::score(points, entries.len());
+                list.push(SkillResult { code: plan.code.clone(), score, interval, n: entries.len(), points });
+            }
+            g.skills.insert(bot.clone(), list);
+        }
+        let mut results = Vec::new();
+        for game in &g.games {
+            results.push(elo::Result { a: &game.white, b: &game.black, points: game.record.white_points() });
+        }
+        g.elo = elo::fit(GENESIS, &results)
+            .into_iter()
+            .filter(|(id, _)| g.participants.contains(id))
+            .map(|(id, (value, interval))| (id, EloEntry { value, interval }))
+            .collect();
+        let scores: HashMap<String, HashMap<String, SkillScore>> = g
+            .skills
+            .iter()
+            .map(|(bot, list)| (bot.clone(), list.iter().map(|r| (r.code.clone(), SkillScore { score: r.score, low: r.interval[0] })).collect()))
+            .collect();
+        let available: Vec<String> = g.arena_plan.iter().filter(|p| p.available).map(|p| p.code.clone()).collect();
+        let elo: HashMap<String, f64> = g.elo.iter().map(|(k, v)| (k.clone(), v.value)).collect();
+        let (awards, notes) = titles::award(g.number, g.champion.as_deref(), &scores, &available, &elo);
+        g.titles = awards;
+        g.title_notes = notes;
+    }
+
+    fn recovery_step(self: &Arc<Self>) {
+        // 1. A new version of every eliminated bot.
+        {
+            let mut s = self.lock();
+            let s = &mut *s;
+            let g = s.generations.last_mut().unwrap();
+            if g.recovery.is_empty() {
+                let losses = bracket::losses(&g.participants, &finished_of(g));
+                let mut rng = Rng::new(Rng::derive(g.seed, 0x5EC0));
+                for original in g.participants.clone() {
+                    if losses.get(&original).copied().unwrap_or(0) < g.settings.lives {
+                        continue;
+                    }
+                    let weakest = g.skills.get(&original).and_then(|l| l.iter().min_by(|a, b| a.score.partial_cmp(&b.score).unwrap()));
+                    let diagnosis = match weakest {
+                        Some(w) => format!("слабее всего навык «{}»: {}/100 (n = {})", w.code, w.score, w.n),
+                        None => "навыки не измерены".into(),
+                    };
+                    let base = s.bots[&original].clone();
+                    let mut genes = base.genes;
+                    let mut notes = genes.mutate(&mut rng, 0.5);
+                    notes.insert(0, "дообучение генов пока = случайная мутация (у ботов с генами нет градиентного обучения)".into());
+                    let (stem, n) = match original.rsplit_once("-r") {
+                        Some((stem, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => (stem.to_string(), n.parse::<u32>().unwrap_or(0) + 1),
+                        _ => (original.clone(), 1),
+                    };
+                    let mut id = format!("{stem}-r{n}");
+                    let mut k = n;
+                    while s.bots.contains_key(&id) {
+                        k += 1;
+                        id = format!("{stem}-r{k}");
+                    }
+                    let name_stem = base.name.rsplit_once("-R").map(|(a, _)| a.to_string()).unwrap_or(base.name.clone());
+                    s.bots.insert(
+                        id.clone(),
+                        Bot {
+                            id: id.clone(),
+                            name: format!("{name_stem}-R{k}"),
+                            kind: "recovered".into(),
+                            born: g.number,
+                            parent: Some(original.clone()),
+                            teachers: Vec::new(),
+                            mutations: notes,
+                            notes: vec![format!("Recovery {}: {diagnosis}", g.id)],
+                            genes,
+                            created_at: now_iso(),
+                        },
+                    );
+                    g.recovery.push(RecoveryEntry { original, recovered: id, diagnosis, vs_original: None, games: Vec::new() });
+                }
+                self.save_generation(s, true);
+            }
+        }
+        let (recovery, settings, seed, ids) = {
+            let s = self.lock();
+            let g = s.generations.last().unwrap();
+            let mut ids: Vec<String> = g.recovery.iter().flat_map(|r| [r.original.clone(), r.recovered.clone()]).collect();
+            ids.dedup();
+            (g.recovery.clone(), g.settings.clone(), g.seed, ids)
+        };
+        let evals = self.evaluators(&ids);
+        // 2. Each new version against its original (gain).
+        let todo: Vec<RecoveryEntry> = recovery.iter().filter(|r| r.vs_original.is_none()).cloned().collect();
+        let ok = self.parallel(
+            &todo,
+            &self.stop,
+            |r| {
+                let m = MatchEntry {
+                    id: format!("R-{}", r.recovered),
+                    round: 0,
+                    bracket: "REC".into(),
+                    a: r.recovered.clone(),
+                    b: r.original.clone(),
+                    status: "planned".into(),
+                    games: Vec::new(),
+                    points: [0.0; 2],
+                    winner: None,
+                    decided_by: None,
+                };
+                let no_tiebreak = Settings { tiebreak_pairs: 0, ..settings.clone() };
+                self.play_match("Recovery · ", &m, &[], &evals, &no_tiebreak, seed, &self.stop)
+            },
+            |r, (games, points, _, _)| {
+                let mut s = self.lock();
+                let g = s.generations.last_mut().unwrap();
+                let ids = Lab::store_games(g, games);
+                if let Some(e) = g.recovery.iter_mut().find(|x| x.recovered == r.recovered) {
+                    e.vs_original = Some(points[0]);
+                    e.games = ids;
+                }
+                self.save_generation(&s, false);
+            },
+        );
+        if !ok {
+            return;
+        }
+        // 3. Swiss event of the new versions, round by round.
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let planned = {
+                let mut s = self.lock();
+                let g = s.generations.last_mut().unwrap();
+                let rounds_done = g.swiss.iter().map(|m| m.round).max().unwrap_or(0);
+                if !g.swiss.iter().any(|m| m.status == "planned") {
+                    if rounds_done >= g.settings.recovery_rounds || g.recovery.len() < 2 {
+                        g.stage = "done".into();
+                        self.save_generation(&s, true);
+                        return;
+                    }
+                    let players: Vec<String> = g.recovery.iter().map(|r| r.recovered.clone()).collect();
+                    for (a, b) in swiss_pairs(&players, &g.swiss) {
+                        let id = format!("S{}", g.swiss.len() + 1);
+                        g.swiss.push(MatchEntry {
+                            id,
+                            round: rounds_done + 1,
+                            bracket: "REC".into(),
+                            a,
+                            b,
+                            status: "planned".into(),
+                            games: Vec::new(),
+                            points: [0.0; 2],
+                            winner: None,
+                            decided_by: None,
+                        });
+                    }
+                    self.save_generation(&s, true);
+                }
+                s.generations.last().unwrap().swiss.iter().filter(|m| m.status == "planned").cloned().collect::<Vec<_>>()
+            };
+            let no_tiebreak = Settings { tiebreak_pairs: 0, ..settings.clone() };
+            self.parallel(
+                &planned,
+                &self.stop,
+                |m| self.play_match("Recovery · ", m, &[], &evals, &no_tiebreak, seed, &self.stop),
+                |m, (games, points, _, _)| {
+                    let mut s = self.lock();
+                    let g = s.generations.last_mut().unwrap();
+                    let ids = Lab::store_games(g, games);
+                    if let Some(e) = g.swiss.iter_mut().find(|x| x.id == m.id) {
+                        e.games = ids;
+                        e.points = points;
+                        e.winner = if points[0] > points[1] {
+                            Some(m.a.clone())
+                        } else if points[1] > points[0] {
+                            Some(m.b.clone())
+                        } else {
+                            None
+                        };
+                        e.decided_by = Some("games".into());
+                        e.status = "finished".into();
+                    }
+                    self.save_generation(&s, false);
+                },
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ sandbox
+
+    /// A new experimental bot from `parent`, with optional new genes. Sandbox only.
+    pub fn create_sandbox_bot(&self, parent: &str, name: &str, genes: Option<Genes>) -> Result<String, LabError> {
+        let mut s = self.lock();
+        let Some(base) = s.bots.get(parent).cloned() else { return err("нет такого бота") };
+        let Some(name) = clean_name(name) else { return err("имя: 1–24 буквы, цифры, пробелы или дефисы") };
+        let genes = genes.unwrap_or(base.genes);
+        if !genes.is_valid() {
+            return err("гены вне допустимых пределов");
+        }
+        if s.bots.values().filter(|b| b.kind == "sandbox").count() >= 200 {
+            return err("слишком много ботов в Sandbox");
+        }
+        let mut id = format!("sb-{}", slug(&name));
+        if id == "sb-" {
+            id = "sb-bot".into();
+        }
+        let stem = id.clone();
+        let mut n = 1;
+        while s.bots.contains_key(&id) {
+            n += 1;
+            id = format!("{stem}-{n}");
+        }
+        let changed: Vec<String> = if genes == base.genes { vec!["копия без изменений".into()] } else { vec!["гены изменены вручную в Sandbox".into()] };
+        s.bots.insert(
+            id.clone(),
+            Bot {
+                id: id.clone(),
+                name,
+                kind: "sandbox".into(),
+                born: 0,
+                parent: Some(parent.into()),
+                teachers: Vec::new(),
+                mutations: changed,
+                notes: vec!["Экспериментальный бот Sandbox: в Evolution Core не участвует без квалификации.".into()],
+                genes,
+                created_at: now_iso(),
+            },
+        );
+        self.save_sandbox(&s);
+        Ok(id)
+    }
+
+    pub fn set_training_allowed(&self, allowed: bool) {
+        let mut s = self.lock();
+        s.sandbox.training_allowed = allowed;
+        self.save_sandbox(&s);
+    }
+
+    /// Queues a match (2 bots) or a round-robin tournament (2–8 bots).
+    pub fn add_job(self: &Arc<Self>, kind: &str, bots: &[String], games_per_pair: u32, nodes: u64) -> Result<String, LabError> {
+        let id = {
+            let mut s = self.lock();
+            let unique: HashSet<&String> = bots.iter().collect();
+            if unique.len() != bots.len() {
+                return err("бот указан дважды");
+            }
+            match kind {
+                "match" if bots.len() == 2 && (2..=20).contains(&games_per_pair) && games_per_pair % 2 == 0 => {}
+                "tournament" if (2..=8).contains(&bots.len()) && [2, 4].contains(&games_per_pair) => {}
+                _ => return err("матч: 2 бота и чётное число партий 2–20; турнир: 2–8 ботов, 2 или 4 партии на пару"),
+            }
+            if let Some(missing) = bots.iter().find(|b| !s.bots.contains_key(*b)) {
+                return err(format!("нет бота {missing}"));
+            }
+            if s.sandbox.jobs.iter().filter(|j| j.status == "queued").count() >= 10 {
+                return err("в очереди уже 10 заданий");
+            }
+            s.sandbox.next_job += 1;
+            let id = format!("S{}", s.sandbox.next_job);
+            let training_allowed = s.sandbox.training_allowed;
+            s.sandbox.jobs.push(Job {
+                id: id.clone(),
+                kind: kind.into(),
+                status: "queued".into(),
+                bots: bots.to_vec(),
+                games_per_pair,
+                nodes: nodes.clamp(500, 50_000),
+                created_at: now_iso(),
+                finished_at: None,
+                pairs: Vec::new(),
+                training_allowed,
+            });
+            while s.sandbox.jobs.len() > MAX_SANDBOX_JOBS {
+                let Some(i) = s.sandbox.jobs.iter().position(|j| j.status != "queued" && j.status != "running") else { break };
+                s.sandbox.jobs.remove(i);
+            }
+            self.save_sandbox(&s);
+            id
+        };
+        self.clone().spawn_sandbox();
+        Ok(id)
+    }
+
+    pub fn stop_sandbox(&self) {
+        self.sandbox_stop.store(true, Ordering::SeqCst);
+    }
+
+    fn spawn_sandbox(self: Arc<Self>) {
+        if self.sandbox_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.sandbox_stop.store(false, Ordering::SeqCst);
+        let lab = self.clone();
+        let spawned = std::thread::Builder::new().name("sandbox".into()).spawn(move || {
+            lab.run_sandbox();
+            lab.sandbox_running.store(false, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.sandbox_running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn run_sandbox(self: &Arc<Self>) {
+        loop {
+            let job = {
+                let mut s = self.lock();
+                let Some(job) = s.sandbox.jobs.iter_mut().find(|j| j.status == "queued") else { return };
+                if self.sandbox_stop.load(Ordering::SeqCst) {
+                    for j in s.sandbox.jobs.iter_mut().filter(|j| j.status == "queued") {
+                        j.status = "stopped".into();
+                    }
+                    self.save_sandbox(&s);
+                    return;
+                }
+                job.status = "running".into();
+                let job = job.clone();
+                self.save_sandbox(&s);
+                job
+            };
+            let evals = self.evaluators(&job.bots);
+            let mut pairs = Vec::new();
+            for i in 0..job.bots.len() {
+                for k in i + 1..job.bots.len() {
+                    pairs.push((job.bots[i].clone(), job.bots[k].clone()));
+                }
+            }
+            let settings = Settings { nodes: job.nodes, ..Settings::default() };
+            let stop = &self.sandbox_stop;
+            let finished = self.parallel(
+                &pairs,
+                stop,
+                |(a, b)| {
+                    let mut games = Vec::new();
+                    let mut points = [0.0; 2];
+                    for k in 0..job.games_per_pair as usize {
+                        let opening = openings::moves(k / 2);
+                        let (white, black) = if k % 2 == 0 { (a, b) } else { (b, a) };
+                        let record = play_game("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop)?;
+                        let w = record.white_points();
+                        if white == a {
+                            points[0] += w;
+                            points[1] += 1.0 - w;
+                        } else {
+                            points[1] += w;
+                            points[0] += 1.0 - w;
+                        }
+                        games.push(GameEntry {
+                            id: String::new(),
+                            white: white.clone(),
+                            black: black.clone(),
+                            context: format!("Sandbox {} · {}", job.id, openings::OPENINGS[(k / 2) % openings::OPENINGS.len()].0),
+                            record,
+                        });
+                    }
+                    Some((games, points))
+                },
+                |(a, b), (games, points)| {
+                    let mut s = self.lock();
+                    let mut ids = Vec::new();
+                    for mut game in games {
+                        s.sandbox.next_game += 1;
+                        game.id = format!("S-g{}", s.sandbox.next_game);
+                        ids.push(game.id.clone());
+                        s.sandbox.games.push(game);
+                    }
+                    let excess = s.sandbox.games.len().saturating_sub(MAX_SANDBOX_GAMES);
+                    s.sandbox.games.drain(..excess);
+                    if let Some(j) = s.sandbox.jobs.iter_mut().find(|j| j.id == job.id) {
+                        j.pairs.push(JobPair { a: a.clone(), b: b.clone(), points, games: ids });
+                    }
+                    self.save_sandbox(&s);
+                },
+            );
+            let mut s = self.lock();
+            if let Some(j) = s.sandbox.jobs.iter_mut().find(|j| j.id == job.id) {
+                j.status = if finished { "finished".into() } else { "stopped".into() };
+                j.finished_at = Some(now_iso());
+            }
+            if !finished {
+                for j in s.sandbox.jobs.iter_mut().filter(|j| j.status == "queued") {
+                    j.status = "stopped".into();
+                }
+            }
+            self.save_sandbox(&s);
+            if !finished {
+                return;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ views (JSON for the site)
+
+    pub fn genes_of(&self, id: &str) -> Option<Genes> {
+        self.lock().bots.get(id).map(|b| b.genes)
+    }
+
+    /// Node limit the bots use in the latest generation (for games with people).
+    pub fn node_limit(&self) -> u64 {
+        self.lock().generations.last().map(|g| g.settings.nodes).unwrap_or(Settings::default().nodes)
+    }
+
+    pub fn overview(&self) -> Value {
+        let s = self.lock();
+        let progress = s.generations.last().map(progress_of);
+        json!({
+            "demo": false,
+            "running": self.is_running(),
+            "pausing": self.is_running() && self.stop.load(Ordering::SeqCst),
+            "progress": progress,
+            "defaults": Settings::default(),
+            "puzzles": self.puzzles.len(),
+            "threads": self.threads,
+            "generations": s.generations.iter().map(generation_summary).collect::<Vec<_>>(),
+            "sandbox": { "running": self.sandbox_running.load(Ordering::SeqCst), "trainingAllowed": s.sandbox.training_allowed,
+                         "queued": s.sandbox.jobs.iter().filter(|j| j.status == "queued").count() },
+        })
+    }
+
+    pub fn generation(&self, id: &str) -> Option<Value> {
+        let s = self.lock();
+        let g = s.generations.iter().find(|g| g.id == id)?;
+        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        let skill_plan: Vec<Value> = g
+            .arena_plan
+            .iter()
+            .map(|p| json!({"code": p.code, "mode": p.mode, "available": p.available, "reason": p.reason, "n": p.items.len(),
+                            "items": p.items.iter().map(|i| json!({"id": i.id, "rating": i.rating})).collect::<Vec<_>>()}))
+            .collect();
+        let swiss_points: BTreeMap<&String, f64> = g
+            .recovery
+            .iter()
+            .map(|r| {
+                (&r.recovered, g.swiss.iter().filter(|m| m.status == "finished").map(|m| if m.a == r.recovered { m.points[0] } else if m.b == r.recovered { m.points[1] } else { 0.0 }).sum())
+            })
+            .collect();
+        Some(json!({
+            "demo": false,
+            "summary": generation_summary(g),
+            "settings": g.settings,
+            "seed": g.seed.to_string(),
+            "openings": openings::VERSION,
+            "arenasVersion": arenas::VERSION,
+            "participants": g.participants.iter().map(|p| json!({"id": p, "name": name(p), "role": g.roles.get(p),
+                "elo": g.elo.get(p), "skills": g.skills.get(p)})).collect::<Vec<_>>(),
+            "arenas": skill_plan,
+            "titles": g.titles,
+            "titleNotes": g.title_notes,
+            "recovery": g.recovery.iter().map(|r| json!({"original": r.original, "originalName": name(&r.original), "recovered": r.recovered,
+                "recoveredName": name(&r.recovered), "diagnosis": r.diagnosis, "vsOriginal": r.vs_original, "swissPoints": swiss_points.get(&r.recovered),
+                "games": r.games})).collect::<Vec<_>>(),
+            "swiss": g.swiss,
+            "log": g.log,
+        }))
+    }
+
+    pub fn tournament(&self, id: &str) -> Option<Value> {
+        let s = self.lock();
+        let g = s.generations.iter().find(|g| format!("T-{}", g.id) == id)?;
+        let finished = finished_of(g);
+        let losses = bracket::losses(&g.participants, &finished);
+        let status = if g.champion.is_some() { "finished" } else if g.status == "running" { "running" } else { "paused" };
+        let game = |gid: &String| g.games.iter().find(|x| &x.id == gid).map(|x| json!({"id": x.id, "white": x.white, "black": x.black, "result": x.record.result, "reason": x.record.reason}));
+        Some(json!({
+            "demo": false,
+            "id": id,
+            "generation": g.id,
+            "format": "triple-elimination",
+            "lives": g.settings.lives,
+            "status": status,
+            "limit": format!("nodes:{}", g.settings.nodes),
+            "participants": g.participants,
+            "names": g.participants.iter().map(|p| (p.clone(), s.bots.get(p).map(|b| b.name.clone()))).collect::<BTreeMap<_, _>>(),
+            "losses": losses,
+            "matches": g.matches.iter().map(|m| json!({"id": m.id, "round": m.round, "bracket": m.bracket, "a": m.a, "b": m.b,
+                "status": m.status, "winner": m.winner, "points": m.points, "decidedBy": m.decided_by,
+                "games": m.games.iter().filter_map(game).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "champion": g.champion,
+        }))
+    }
+
+    pub fn game(&self, id: &str) -> Option<Value> {
+        let s = self.lock();
+        let entry = if id.starts_with("S-g") {
+            s.sandbox.games.iter().find(|g| g.id == id)
+        } else {
+            s.generations.iter().flat_map(|g| g.games.iter()).find(|g| g.id == id)
+        }?;
+        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        Some(json!({"demo": false, "id": entry.id, "white": entry.white, "black": entry.black, "whiteName": name(&entry.white),
+            "blackName": name(&entry.black), "context": entry.context, "start": entry.record.start, "prelude": entry.record.prelude,
+            "moves": entry.record.moves, "result": entry.record.result, "reason": entry.record.reason}))
+    }
+
+    fn bot_view(s: &State, b: &Bot) -> Value {
+        let last = s.generations.iter().rev().find(|g| g.participants.contains(&b.id));
+        let latest = s.generations.last();
+        let (bracket, status, elo, skills, active_gen) = match last {
+            Some(g) => {
+                let losses = bracket::losses(&g.participants, &finished_of(g));
+                let l = losses.get(&b.id).copied().unwrap_or(0);
+                let current = latest.is_some_and(|x| x.number == g.number);
+                let status = if !current { "archived" } else if l >= g.settings.lives { "eliminated" } else { "active" };
+                let bracket = if l >= g.settings.lives { Value::Null } else { json!(bracket::bracket_code(l)) };
+                let elo = g.elo.get(&b.id).map(|e| json!({"value": e.value, "interval": e.interval, "kind": "internal", "limit": format!("nodes:{}", g.settings.nodes)}));
+                let skills = g.skills.get(&b.id).cloned().unwrap_or_default();
+                (bracket, status, elo, skills, Some(g.id.clone()))
+            }
+            None => (Value::Null, if b.kind == "sandbox" { "sandbox" } else if b.kind == "genesis" { "genesis" } else { "archived" }, None, Vec::new(), None),
+        };
+        let latest_finished = s.generations.iter().rev().find(|g| g.status == "finished").map(|g| g.number);
+        let titles: Vec<Value> = s
+            .generations
+            .iter()
+            .flat_map(|g| g.titles.iter())
+            .filter(|a| a.bot == b.id)
+            .map(|a| json!({"code": a.code, "place": a.place, "scope": a.scope, "generation": format!("G{}", a.generation),
+                "active": Some(a.generation) == latest_finished, "provisional": a.provisional, "value": a.value}))
+            .collect();
+        json!({
+            "id": b.id, "name": b.name, "kind": b.kind, "version": 1,
+            "generation": {"born": if b.born == 0 { Value::Null } else { json!(format!("G{}", b.born)) }, "active": active_gen},
+            "bracket": bracket, "status": status, "elo": elo, "titles": titles,
+            "skills": skills.iter().map(|r| json!({"code": r.code, "score": r.score, "interval": r.interval, "n": r.n})).collect::<Vec<_>>(),
+            "parent": b.parent, "teachers": b.teachers, "mutations": b.mutations, "notes": b.notes,
+            "genes": b.genes, "weights": "kept", "playable": true, "createdAt": b.created_at,
+        })
+    }
+
+    pub fn bots(&self) -> Value {
+        let s = self.lock();
+        json!({"demo": false, "bots": s.bots.values().map(|b| Lab::bot_view(&s, b)).collect::<Vec<_>>()})
+    }
+
+    pub fn bot(&self, id: &str) -> Option<Value> {
+        let s = self.lock();
+        let b = s.bots.get(id)?;
+        let mut v = Lab::bot_view(&s, b);
+        v["demo"] = json!(false);
+        Some(v)
+    }
+
+    pub fn sandbox(&self) -> Value {
+        let s = self.lock();
+        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        let jobs: Vec<Value> = s
+            .sandbox
+            .jobs
+            .iter()
+            .rev()
+            .map(|j| {
+                let mut table: BTreeMap<&String, (f64, usize)> = j.bots.iter().map(|b| (b, (0.0, 0))).collect();
+                for p in &j.pairs {
+                    let n = p.games.len();
+                    if let Some(e) = table.get_mut(&p.a) {
+                        e.0 += p.points[0];
+                        e.1 += n;
+                    }
+                    if let Some(e) = table.get_mut(&p.b) {
+                        e.0 += p.points[1];
+                        e.1 += n;
+                    }
+                }
+                let mut rows: Vec<Value> = table.iter().map(|(b, (pts, n))| json!({"bot": b, "name": name(b), "points": pts, "games": n})).collect();
+                rows.sort_by(|a, b| b["points"].as_f64().partial_cmp(&a["points"].as_f64()).unwrap());
+                let total = j.bots.len() * (j.bots.len() - 1) / 2;
+                json!({"id": j.id, "kind": j.kind, "status": j.status, "bots": j.bots, "gamesPerPair": j.games_per_pair, "nodes": j.nodes,
+                    "createdAt": j.created_at, "finishedAt": j.finished_at, "trainingAllowed": j.training_allowed,
+                    "progress": {"done": j.pairs.len(), "total": total}, "pairs": j.pairs, "table": rows})
+            })
+            .collect();
+        json!({"demo": false, "running": self.sandbox_running.load(Ordering::SeqCst), "trainingAllowed": s.sandbox.training_allowed,
+            "geneRanges": crate::genes::ranges(),
+            "bots": s.bots.values().filter(|b| b.kind == "sandbox").map(|b| Lab::bot_view(&s, b)).collect::<Vec<_>>(), "jobs": jobs})
+    }
+}
+
+fn finished_of(g: &Generation) -> Vec<Played> {
+    g.matches
+        .iter()
+        .filter(|m| m.status == "finished")
+        .map(|m| Played { a: m.a.clone(), b: m.b.clone(), winner: m.winner.clone().unwrap_or_default(), round: m.round })
+        .collect()
+}
+
+/// Participants from best to worst: champion, then by the round of their last loss (later is better), then Elo.
+fn final_places(g: &Generation) -> Vec<String> {
+    let mut out_round: HashMap<&String, u32> = HashMap::new();
+    for m in g.matches.iter().filter(|m| m.status == "finished") {
+        for p in [&m.a, &m.b] {
+            if m.winner.as_ref() != Some(p) {
+                out_round.insert(p, m.round);
+            }
+        }
+    }
+    let mut places = g.participants.clone();
+    let elo = |id: &String| g.elo.get(id).map(|e| e.value).unwrap_or(0.0);
+    places.sort_by(|a, b| {
+        let ka = (g.champion.as_ref() == Some(a), out_round.get(a).copied().unwrap_or(0));
+        let kb = (g.champion.as_ref() == Some(b), out_round.get(b).copied().unwrap_or(0));
+        kb.cmp(&ka).then(elo(b).partial_cmp(&elo(a)).unwrap()).then(a.cmp(b))
+    });
+    places
+}
+
+/// Swiss pairing: by points, neighbours play, no repeated pairs where possible; odd → one waits
+/// (no points), never the same bot twice while others have not waited.
+fn swiss_pairs(players: &[String], played: &[MatchEntry]) -> Vec<(String, String)> {
+    let mut points: HashMap<&String, f64> = players.iter().map(|p| (p, 0.0)).collect();
+    let mut met = HashSet::new();
+    let mut rounds_played: HashMap<&String, usize> = HashMap::new();
+    for m in played.iter().filter(|m| m.status == "finished") {
+        *points.entry(&m.a).or_default() += m.points[0];
+        *points.entry(&m.b).or_default() += m.points[1];
+        met.insert((m.a.clone(), m.b.clone()));
+        met.insert((m.b.clone(), m.a.clone()));
+        *rounds_played.entry(&m.a).or_default() += 1;
+        *rounds_played.entry(&m.b).or_default() += 1;
+    }
+    let mut order: Vec<&String> = players.iter().collect();
+    order.sort_by(|a, b| points[*b].partial_cmp(&points[*a]).unwrap().then(a.cmp(b)));
+    if order.len() % 2 == 1 {
+        // The bot that played the most rounds (waited least) among the lowest scores waits.
+        let idx = (0..order.len()).rev().max_by_key(|&i| (rounds_played.get(order[i]).copied().unwrap_or(0), std::cmp::Reverse(i))).unwrap();
+        order.remove(idx);
+    }
+    let mut pairs = Vec::new();
+    while let Some(a) = order.first().copied() {
+        order.remove(0);
+        let j = order.iter().position(|b| !met.contains(&(a.clone(), (*b).clone()))).unwrap_or(0);
+        let b = order.remove(j);
+        pairs.push((a.clone(), b.clone()));
+    }
+    pairs
+}
+
+fn progress_of(g: &Generation) -> Value {
+    let arena_total: usize = g.arena_plan.iter().filter(|p| p.available).map(|p| p.items.len()).sum::<usize>() * g.participants.len();
+    let matches_done = g.matches.iter().filter(|m| m.status == "finished").count();
+    // Estimate: lives·(N−1) + up to (lives−1) final matches.
+    let n = g.participants.len() as u32;
+    json!({
+        "stage": g.stage,
+        "matches": {"done": matches_done, "estimate": g.settings.lives * n.saturating_sub(1)},
+        "arenas": {"done": g.arena.len(), "total": arena_total},
+        "recovery": {"done": g.recovery.iter().filter(|r| r.vs_original.is_some()).count() + g.swiss.iter().filter(|m| m.status == "finished").count(),
+                     "total": g.recovery.len() + if g.recovery.len() >= 2 { (g.recovery.len() / 2) * g.settings.recovery_rounds as usize } else { 0 }},
+        "games": g.games.len(),
+    })
+}
+
+fn generation_summary(g: &Generation) -> Value {
+    json!({
+        "id": g.id, "status": g.status, "stage": g.stage, "mode": g.mode, "size": g.participants.len(),
+        "startedAt": g.started_at, "finishedAt": g.finished_at, "tournament": format!("T-{}", g.id),
+        "champion": g.champion, "alpha": Value::Null, "dataset": arenas::VERSION, "limit": format!("nodes:{}", g.settings.nodes),
+        "progress": progress_of(g),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("chess-lab-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn tiny() -> Settings {
+        Settings { size: 6, nodes: 600, arena_tasks: 4, arena_games: 2, max_plies: 60, arena_plies: 30, recovery_rounds: 2, ..Settings::default() }
+    }
+
+    fn puzzles_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/data/puzzles")
+    }
+
+    #[test]
+    fn a_whole_generation_runs_and_the_next_one_inherits() {
+        let dir = temp_dir("gen");
+        let lab = Lab::open(&dir, &puzzles_dir(), 3).unwrap();
+        assert!(lab.puzzle_count() > 1000, "the Lichess set is in the repository");
+        assert_eq!(lab.start(Some(tiny())).unwrap(), "G1");
+        lab.wait();
+        let g1 = lab.generation("G1").unwrap();
+        assert_eq!(g1["summary"]["status"], "finished", "{}", g1["log"]);
+        let t = lab.tournament("T-G1").unwrap();
+        let champion = t["champion"].as_str().unwrap().to_string();
+        let matches = t["matches"].as_array().unwrap();
+        assert!((15..=17).contains(&matches.len()), "3·(6−1)+k matches, got {}", matches.len());
+        for m in matches {
+            assert_eq!(m["status"], "finished");
+            assert!(m["games"].as_array().unwrap().len() >= 2);
+        }
+        assert_eq!(t["losses"].as_object().unwrap().values().filter(|v| v.as_u64() == Some(3)).count(), 5);
+        // Arenas: every available skill measured for every bot; unavailable ones listed honestly.
+        let arenas = g1["arenas"].as_array().unwrap();
+        assert!(arenas.iter().any(|a| a["code"] == "positional" && a["available"] == false && a["reason"].is_string()));
+        let available = arenas.iter().filter(|a| a["available"] == true).count();
+        assert!(available >= 4, "tactical, creativity, endgame, opening… available: {available}");
+        for p in g1["participants"].as_array().unwrap() {
+            assert_eq!(p["skills"].as_array().unwrap().len(), available);
+            assert!(p["elo"]["value"].is_number());
+        }
+        let titles = g1["titles"].as_array().unwrap();
+        assert!(titles.iter().any(|a| a["code"] == "main-champion" && a["bot"] == champion.as_str()));
+        assert!(!titles.iter().any(|a| a["code"] == "alpha-prime" || a["code"] == "apex-sovereign" || a["code"] == "sovereign"));
+        // Recovery: all five eliminated get a new version that played its original.
+        let rec = g1["recovery"].as_array().unwrap();
+        assert_eq!(rec.len(), 5);
+        assert!(rec.iter().all(|r| r["vsOriginal"].is_number() && r["recovered"].as_str().unwrap().contains("-r1")));
+        // A game can be fetched and replayed with our rules.
+        let gid = matches[0]["games"][0]["id"].as_str().unwrap();
+        let game = lab.game(gid).unwrap();
+        let mut all: Vec<String> = serde_json::from_value(game["prelude"].clone()).unwrap();
+        all.extend(serde_json::from_value::<Vec<String>>(game["moves"].clone()).unwrap());
+        assert!(chess_core::Game::from_uci("startpos", &all).is_ok());
+
+        // G2 is composed from G1: originals, specialists, recovered, mutants and descendants.
+        assert_eq!(lab.start(Some(tiny())).unwrap(), "G2");
+        lab.pause();
+        lab.wait();
+        let g2 = lab.generation("G2").unwrap();
+        let roles: Vec<String> = g2["participants"].as_array().unwrap().iter().map(|p| p["role"].as_str().unwrap().to_string()).collect();
+        assert_eq!(roles.len(), 6);
+        assert!(roles.contains(&"original".to_string()));
+        assert!(roles.iter().any(|r| r == "descendant" || r == "mutant"));
+        let ids: Vec<&str> = g2["participants"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&champion.as_str()), "the champion stays as an original");
+        assert_eq!(g2["summary"]["status"], "paused");
+
+        // Reopen from disk: the paused G2 continues and finishes.
+        drop(lab);
+        let lab = Lab::open(&dir, &puzzles_dir(), 3).unwrap();
+        assert_eq!(lab.generation("G1").unwrap()["summary"]["status"], "finished");
+        assert_eq!(lab.start(None).unwrap(), "G2");
+        lab.wait();
+        assert_eq!(lab.generation("G2").unwrap()["summary"]["status"], "finished");
+        let bots = lab.bots();
+        let champion_view = bots["bots"].as_array().unwrap().iter().find(|b| b["id"] == champion.as_str()).unwrap().clone();
+        assert!(champion_view["titles"].as_array().unwrap().iter().any(|t| t["code"] == "main-champion"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sandbox_bots_and_jobs() {
+        let dir = temp_dir("sandbox");
+        let lab = Lab::open(&dir, &puzzles_dir(), 2).unwrap();
+        assert!(lab.create_sandbox_bot("nope", "X", None).is_err());
+        assert!(lab.create_sandbox_bot(GENESIS, "<b>", None).is_err());
+        let mut genes = Genes::default();
+        genes.tempo = 25;
+        let a = lab.create_sandbox_bot(GENESIS, "Мой бот", Some(genes)).unwrap();
+        let mut bad = Genes::default();
+        bad.tempo = 1000;
+        assert!(lab.create_sandbox_bot(GENESIS, "Плохой", Some(bad)).is_err());
+        assert!(!lab.sandbox()["trainingAllowed"].as_bool().unwrap(), "off by default");
+        assert!(lab.add_job("match", &[a.clone(), a.clone()], 2, 600).is_err());
+        assert!(lab.add_job("match", &[a.clone(), GENESIS.into()], 3, 600).is_err());
+        let job = lab.add_job("match", &[a.clone(), GENESIS.into()], 2, 600).unwrap();
+        lab.wait();
+        let view = lab.sandbox();
+        let j = view["jobs"].as_array().unwrap().iter().find(|j| j["id"] == job.as_str()).unwrap().clone();
+        assert_eq!(j["status"], "finished");
+        let total: f64 = j["table"].as_array().unwrap().iter().map(|r| r["points"].as_f64().unwrap()).sum();
+        assert_eq!(total, 2.0);
+        assert_eq!(j["trainingAllowed"], false);
+        let gid = j["pairs"][0]["games"][0].as_str().unwrap();
+        assert!(lab.game(gid).is_some());
+        // Sandbox bots never appear in Evolution Core generations.
+        assert!(lab.overview()["generations"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swiss_pairs_avoid_repeats_and_one_waits() {
+        let players: Vec<String> = (0..5).map(|i| format!("p{i}")).collect();
+        let pairs = swiss_pairs(&players, &[]);
+        assert_eq!(pairs.len(), 2);
+        let played: Vec<MatchEntry> = pairs
+            .iter()
+            .map(|(a, b)| MatchEntry { id: String::new(), round: 1, bracket: "REC".into(), a: a.clone(), b: b.clone(), status: "finished".into(), games: vec![], points: [2.0, 0.0], winner: None, decided_by: None })
+            .collect();
+        let again = swiss_pairs(&players, &played);
+        for (a, b) in &again {
+            assert!(!pairs.contains(&(a.clone(), b.clone())) && !pairs.contains(&(b.clone(), a.clone())));
+        }
+        let waited = |p: &[(String, String)]| players.iter().find(|x| !p.iter().any(|(a, b)| a == *x || b == *x)).cloned().unwrap();
+        assert_ne!(waited(&pairs), waited(&again), "the wait rotates");
+    }
+
+    #[test]
+    fn iso_time() {
+        let t = now_iso();
+        assert_eq!(t.len(), 20);
+        assert!(t.starts_with("20") && t.ends_with('Z'));
+    }
+}

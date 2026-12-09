@@ -12,13 +12,19 @@ use chess_server::{analysis, router, Config};
 
 const HOST: &str = "127.0.0.1:3210";
 
+/// The test interface folder, written once: tests run in parallel, and rewriting the files
+/// while another test reads them made that test see an empty page.
 fn web_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("chess-server-test-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("core")).unwrap();
-    std::fs::write(dir.join("index.html"), "<!doctype html><title>Chess</title>").unwrap();
-    std::fs::write(dir.join("app.js"), "console.log(1)").unwrap();
-    std::fs::write(dir.join(".secret"), "hidden").unwrap();
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("chess-server-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("core")).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><title>Chess</title>").unwrap();
+        std::fs::write(dir.join("app.js"), "console.log(1)").unwrap();
+        std::fs::write(dir.join(".secret"), "hidden").unwrap();
+        dir
+    })
+    .clone()
 }
 
 fn app(stockfish: bool) -> axum::Router {
@@ -27,6 +33,8 @@ fn app(stockfish: bool) -> axum::Router {
         allowed_hosts: vec![HOST.into()],
         stockfish: if stockfish { analysis::locate(None) } else { None },
         analysis_nodes: 20_000,
+        lab: None,
+        control_hosts: vec![HOST.into()],
     })
 }
 
@@ -55,7 +63,7 @@ fn post(path: &str, body: &str) -> Request<Body> {
 async fn serves_interface_with_security_headers() {
     let (status, headers, body) = send(app(false), get("/")).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<title>Chess</title>"));
+    assert!(body.contains("<title>Chess</title>"), "{}", &body[..body.len().min(300)]);
     let csp = headers["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("default-src 'none'") && csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
     assert!(!csp.contains("unsafe-eval'") || csp.contains("wasm-unsafe-eval"));
@@ -198,4 +206,74 @@ async fn analysis_with_stockfish() {
     assert_eq!(data["pv"][0], "d8h4");
     assert_eq!(data["lines"][0]["san"].as_str().unwrap(), "Qh4#");
     assert!(data["engine"].as_str().unwrap().starts_with("Stockfish"));
+}
+
+fn lab_app(dir: &str) -> (axum::Router, std::sync::Arc<chess_evolution::lab::Lab>) {
+    let lab_dir = std::env::temp_dir().join(format!("chess-server-lab-{dir}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&lab_dir);
+    let puzzles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/data/puzzles");
+    let lab = chess_evolution::lab::Lab::open(&lab_dir, &puzzles, 2).unwrap();
+    let app = router(Config {
+        web_dir: web_dir(),
+        allowed_hosts: vec![HOST.into(), "public.example:443".into()],
+        stockfish: None,
+        analysis_nodes: 20_000,
+        lab: Some(lab.clone()),
+        control_hosts: vec![HOST.into()],
+    });
+    (app, lab)
+}
+
+#[tokio::test]
+async fn lab_reads_controls_and_plays_bots() {
+    let (app, lab) = lab_app("api");
+    let (status, _, body) = send(app.clone(), get("/api/lab")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["running"], false);
+    assert!(v["puzzles"].as_u64().unwrap() > 1000);
+
+    // Public hosts can read but not start runs.
+    let public = Request::post("/api/lab/start")
+        .header("host", "public.example:443")
+        .header("origin", "https://public.example:443")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(send(app.clone(), public).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(app.clone(), post("/api/lab/start", r#"{"size":1000,"evil":1}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A Sandbox bot plays a person through /api/move.
+    let (status, _, body) = send(app.clone(), post("/api/sandbox/bot", r#"{"parent":"genesis-000","name":"Тест"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+    let (status, _, body) = send(app.clone(), post("/api/move", &format!(r#"{{"moves":["e2e4"],"bot":"{id}"}}"#))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mv = serde_json::from_str::<Value>(&body).unwrap()["move"].as_str().unwrap().to_string();
+    assert!(chess_core::Game::from_uci("startpos", &["e2e4".to_string(), mv]).is_ok());
+    for bad in [r#"{"moves":[],"bot":"nope"}"#, r#"{"moves":[],"bot":"../x"}"#, r#"{"moves":[],"bot":"genesis-000","level":3}"#, r#"{"moves":[]}"#] {
+        assert_eq!(send(app.clone(), post("/api/move", bad)).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(send(app.clone(), post("/api/sandbox/bot", r#"{"parent":"genesis-000","name":"<img>"}"#)).await.0, StatusCode::BAD_REQUEST);
+
+    // A Sandbox match runs and its games can be read.
+    let (status, _, body) = send(app.clone(), post("/api/sandbox/job", &format!(r#"{{"kind":"match","bots":["{id}","genesis-000"],"gamesPerPair":2,"nodes":500}}"#))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    lab.wait();
+    let (_, _, body) = send(app.clone(), get("/api/sandbox")).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["jobs"][0]["status"], "finished");
+    assert_eq!(v["trainingAllowed"], false);
+    let game = v["jobs"][0]["pairs"][0]["games"][0].as_str().unwrap();
+    assert_eq!(send(app.clone(), get(&format!("/api/lab/game/{game}"))).await.0, StatusCode::OK);
+    assert_eq!(send(app.clone(), get("/api/lab/game/a%20b")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(app.clone(), get("/api/lab/game/..%2f")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(app.clone(), get("/api/lab/generation/G9")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(app.clone(), get("/api/lab/bot/genesis-000")).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lab_is_optional() {
+    assert_eq!(send(app(false), get("/api/lab")).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(send(app(false), post("/api/move", r#"{"moves":[],"bot":"genesis-000"}"#)).await.0, StatusCode::SERVICE_UNAVAILABLE);
 }

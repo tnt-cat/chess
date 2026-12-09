@@ -52,6 +52,28 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('[data-a="choose-local"]')
 
+  // Evolution Core: a tiny generation (4 bots, 500 nodes) runs to the end on the server.
+  await page.click('nav [data-a="core"]')
+  await page.waitForSelector('.core #labSize')
+  await page.fill('#labSize','4');await page.fill('#labNodes','500')
+  await page.click('[data-x="start"]')
+  await page.waitForFunction(async()=>{const l=await Data.lab();return !l.running&&l.generations.at(-1)?.status==='finished'},null,{timeout:120000,polling:1000})
+  await page.click('[data-x="refresh"]')
+  await page.waitForSelector('.core .match')
+  await page.click('[data-x="tab-bots"]')
+  await page.locator('.lab-grid .lab-card button').first().click()
+  await page.waitForSelector('[data-x="playbot"]')
+  await page.screenshot({path:path.join(shots,'chess-core.png')})
+  // Sandbox: a two-game match between lab bots.
+  await page.click('nav [data-a="lab"]')
+  await page.waitForSelector('.sandbox #sbGames')
+  assert.equal(await page.isChecked('#sbTraining'),false)
+  await page.fill('#sbGames','2');await page.fill('#sbNodes','500')
+  await page.click('[data-x="match"]')
+  await page.waitForFunction(async()=>{const s=await Data.sandbox();return s.jobs[0]?.status==='finished'},null,{timeout:60000,polling:500})
+  await page.click('nav [data-a="home"]')
+  await page.waitForSelector('[data-a="choose-local"]')
+
   // Local game: drag and click moves, reload keeps the game, fool's mate ends it.
   await click('choose-local');await click('start')
   await sq('f2').dragTo(sq('f3'))

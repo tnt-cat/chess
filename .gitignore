@@ -7,3 +7,5 @@ node_modules/
 .env.*
 *.log
 .DS_Store
+# Evolution Core and Sandbox state (crates/evolution, CHESS_LAB_DIR)
+/var/

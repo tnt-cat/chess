@@ -63,13 +63,13 @@ const Data=(()=>{
    if(g.mode!=='bot')continue
    s.games.vsBot++
    const r=resultOf(g);if(!r)continue
-   const level=String(g.level||1),cat=category(g),day=dayOf(g)
+   const level=g.labBot?'lab':String(g.level||1),cat=category(g),day=dayOf(g)
    s.vsBots[r]++;s.vsBots.byColor[g.human][r]++
    ;(s.vsBots.byLevel[level]??=wdl())[r]++
    ;(s.vsBots.byCategory[cat]??=wdl())[r]++
    if(day)(days[day]??=wdl())[r]++
    chronological.push(r)
-   if(s.recent.length<20)s.recent.push({id:g.id||null,date:day,opponent:{kind:'bot',level:g.level||1,name:LEVELS[(g.level||1)-1]?.name||null},
+   if(s.recent.length<20)s.recent.push({id:g.id||null,date:day,opponent:g.labBot?{kind:'lab',level:null,name:g.labBot.name,id:g.labBot.id}:{kind:'bot',level:g.level||1,name:LEVELS[(g.level||1)-1]?.name||null},
     color:g.human,result:r,score:g.score,plies:g.moves.length,timeControl:{initial:g.initial||0,inc:g.inc||0,category:cat}})
   }
   const played=s.vsBots.win+s.vsBots.draw+s.vsBots.loss
@@ -163,14 +163,44 @@ const Data=(()=>{
   return {demo:false,solved:!!solved,rating:{before,after:p.rating}}
  }
 
- // --- Evolution Core (demo until arenas and evolution exist) ---
+ // --- Evolution Core and Sandbox (server lab: /api/lab, /api/sandbox; demo data without the server) ---
+ async function api(path,body){
+  const options=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}
+  let response
+  try{response=await fetch(path,options)}catch{throw Error('Нет связи с сервером Chess')}
+  const data=await response.json().catch(()=>({}))
+  if(!response.ok)throw Error(data.error||('Ошибка сервера '+response.status))
+  return data
+ }
  const evolution=()=>file('demo/evolution.json')
- async function bots(){const d=await evolution();return {demo:d.demo,bots:d.bots}}
- async function bot(id){const d=await evolution();const b=d.bots.find(x=>x.id===id);return b?{demo:d.demo,...b}:null}
- async function generations(){const d=await evolution();return {demo:d.demo,generations:d.generations}}
- async function tournament(id){const d=await evolution();const t=d.tournaments.find(x=>x.id===id);return t?{demo:d.demo,...t}:null}
+ // The lab answers only through the Rust server; on a static copy of the site the demo is shown.
+ async function lab(){
+  try{return await api('/api/lab')}catch{const d=await evolution();return {demo:true,running:false,generations:d.generations,sandbox:null,unavailable:true}}
+ }
+ async function bots(){
+  try{return await api('/api/lab/bots')}catch{const d=await evolution();return {demo:d.demo,bots:d.bots}}
+ }
+ async function bot(id){
+  try{return await api('/api/lab/bot/'+encodeURIComponent(id))}catch{const d=await evolution();const b=d.bots.find(x=>x.id===id);return b?{demo:d.demo,...b}:null}
+ }
+ async function generations(){
+  const l=await lab();return {demo:l.demo,generations:l.generations}
+ }
+ async function generation(id){return api('/api/lab/generation/'+encodeURIComponent(id))}
+ async function tournament(id){
+  try{return await api('/api/lab/tournament/'+encodeURIComponent(id))}catch{const d=await evolution();const t=d.tournaments.find(x=>x.id===id);return t?{demo:d.demo,...t}:null}
+ }
+ const game=id=>api('/api/lab/game/'+encodeURIComponent(id))
+ const labStart=(settings={})=>api('/api/lab/start',settings)
+ const labPause=()=>api('/api/lab/pause',{})
+ const sandbox=()=>api('/api/sandbox')
+ const sandboxBot=({parent,name,genes})=>api('/api/sandbox/bot',genes?{parent,name,genes}:{parent,name})
+ const sandboxJob=({kind,bots,gamesPerPair,nodes})=>api('/api/sandbox/job',{kind,bots,gamesPerPair,nodes})
+ const sandboxStop=()=>api('/api/sandbox/stop',{})
+ const sandboxSettings=({trainingAllowed})=>api('/api/sandbox/settings',{trainingAllowed:!!trainingAllowed})
 
- return {levels,themes,titles,playerStats,puzzleProgress,puzzleSet,puzzleThemes,nextPuzzle,checkPuzzleMove,submitPuzzle,bots,bot,generations,tournament,
+ return {levels,themes,titles,playerStats,puzzleProgress,puzzleSet,puzzleThemes,nextPuzzle,checkPuzzleMove,submitPuzzle,
+  lab,bots,bot,generations,generation,tournament,game,labStart,labPause,sandbox,sandboxBot,sandboxJob,sandboxStop,sandboxSettings,
   _setLoader(f){loader=f;for(const k in files)delete files[k]}}
 })()
 if(typeof module!=='undefined')module.exports=Data

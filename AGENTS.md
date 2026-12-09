@@ -33,6 +33,9 @@
 - `web/effects.js` — звуки и визуальные эффекты
 - `web/profile.js` — отображение статистики профиля (пока считается в браузере; позже данные будут приходить из API)
 - `web/app.js` — **смешанный файл**, см. ниже
+- `web/screens.js` (Задачи, Обучение), `web/screens-lab.js` (Evolution Core, Sandbox), `web/screens.css` — простые рабочие
+  экраны, которые сделал Claude по просьбе владельца (2026-12-09). ChatGPT их оформляет и переставляет блоки, но не меняет
+  вызовы `Data.*`, атрибуты действий `data-x` / `data-sq` и тестовый крючок `Screens._puzzle` (см. F-014…F-017)
 - новые файлы интерфейса: `web/assets/` (иконки, эмблемы, изображения) и другие файлы в `web/`, кроме `web/core/`
 - тесты интерфейса: `tests/ui/`
 
@@ -49,14 +52,17 @@ Claude постепенно вынесет эту логику из `app.js` в 
 В `web/index.html` теги `<script>` из `core/` — техническая часть, их порядок не меняется.
 
 ### Зона технической части (Claude)
-- `crates/` — Rust: `chess-core` (правила), `chess-wasm` (ядро для браузера), `engine` (движок), `server` (сервер)
+- `crates/` — Rust: `chess-core` (правила), `chess-wasm` (ядро для браузера), `engine` (движок), `evolution`
+  (Evolution Core и Sandbox: гены, турниры, арены, Elo, титулы, поколения), `server` (сервер)
 - `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `data.js` (все данные для экранов), `chess_core.wasm` (собирается, в git не хранится)
 - `web/data/` — справочники (темы, титулы, сетки), `web/demo/` — демо-данные для макетов
+- `web/data/puzzles/` — задачи Lichess (CC0), выбираются и проверяются `scripts/puzzles/` в GitHub Actions
 - `scripts/` — сборка и запуск; `.devcontainer/` — запуск в GitHub Codespaces
+- `var/` — данные работающего сервера (поколения, боты, Sandbox), в git не попадает
 - `tests/` (кроме `tests/ui/`), `.github/workflows/` — тесты и CI
 - `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`
 - будущие папки: `training/`, `arena/`, `database/`, `configs/`
-- `docs/api/` — описание API и форматов данных для интерфейса; `docs/product/SITEMAP.md` — карта сайта (скелет приложения)
+- `docs/api/` — описание API и форматов данных для интерфейса (`lab.md` — Evolution Core и Sandbox); `docs/product/SITEMAP.md` — карта сайта (скелет приложения)
 
 ### Общие файлы
 - `AGENTS.md`, `docs/PROJECT_BRIEF_v0.4.md`, `docs/agents/CHATGPT_FRONTEND.md` — меняет только владелец

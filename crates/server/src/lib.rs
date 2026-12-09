@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod analysis;
+mod lab_api;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +30,9 @@ use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
 
 use chess_core::{Game, Position};
-use chess_engine::{bot_level, Bot, Score, Searcher};
+use chess_engine::eval::Evaluator;
+use chess_engine::{bot_level, Bot, Limits, Score, Searcher};
+use chess_evolution::lab::Lab;
 use std::hash::BuildHasher;
 
 use analysis::{Analyzer, AnalyzerError};
@@ -53,12 +56,18 @@ pub struct Config {
     pub allowed_hosts: Vec<String>,
     pub stockfish: Option<PathBuf>,
     pub analysis_nodes: u64,
+    /// Evolution Core and Sandbox (None: the lab is off).
+    pub lab: Option<Arc<Lab>>,
+    /// Hosts allowed to start and stop lab runs (this computer, the private Codespaces address).
+    pub control_hosts: Vec<String>,
 }
 
 struct AppState {
     allowed_hosts: Vec<String>,
     engine_slots: Arc<Semaphore>,
     analyzer: Option<Analyzer>,
+    lab: Option<Arc<Lab>>,
+    control_hosts: Vec<String>,
 }
 
 pub fn router(config: Config) -> Router {
@@ -66,11 +75,14 @@ pub fn router(config: Config) -> Router {
         allowed_hosts: config.allowed_hosts,
         engine_slots: Arc::new(Semaphore::new(ENGINE_SLOTS)),
         analyzer: config.stockfish.map(|path| Analyzer::new(path, config.analysis_nodes)),
+        lab: config.lab,
+        control_hosts: config.control_hosts,
     });
     let api = Router::new()
         .route("/api/ready", get(ready))
         .route("/api/move", post(bot_move))
         .route("/api/analyse", post(analyse))
+        .merge(lab_api::routes())
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not found") })
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state.clone());
@@ -149,7 +161,16 @@ async fn ready(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
 struct MoveRequest {
     start: Option<String>,
     moves: Vec<String>,
-    level: u8,
+    /// Site level 1–5, or…
+    level: Option<u8>,
+    /// …an Evolution Core / Sandbox bot id: it plays with its genes and the lab's node limit.
+    bot: Option<String>,
+}
+
+/// How the server picks a move for a request.
+enum Player {
+    Level(Bot),
+    Genes(Arc<Evaluator>, Limits),
 }
 
 #[derive(Deserialize)]
@@ -196,8 +217,21 @@ fn white_score(score: Score, position: &Position) -> ScoreJson {
 }
 
 async fn bot_move(State(state): State<Arc<AppState>>, Json(request): Json<MoveRequest>) -> Response {
-    let Some(bot) = bot_level(request.level) else {
-        return error(StatusCode::BAD_REQUEST, "level must be from 1 to 5");
+    let player = match (&request.level, &request.bot) {
+        (Some(level), None) => match bot_level(*level) {
+            Some(bot) => Player::Level(bot),
+            None => return error(StatusCode::BAD_REQUEST, "level must be from 1 to 5"),
+        },
+        (None, Some(id)) => {
+            let Some(lab) = &state.lab else { return error(StatusCode::SERVICE_UNAVAILABLE, "lab unavailable") };
+            let valid = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            let Some(genes) = valid.then(|| lab.genes_of(id)).flatten() else {
+                return error(StatusCode::BAD_REQUEST, "no such bot");
+            };
+            let limits = Limits { nodes: lab.node_limit(), time: Some(Duration::from_secs(2)), ..Limits::default() };
+            Player::Genes(Arc::new(Evaluator::new(genes.weights())), limits)
+        }
+        _ => return error(StatusCode::BAD_REQUEST, "give level or bot"),
     };
     let game = match load_game(request.start.as_deref(), &request.moves) {
         Ok(game) => game,
@@ -217,13 +251,16 @@ async fn bot_move(State(state): State<Arc<AppState>>, Json(request): Json<MoveRe
     let seed = std::collections::hash_map::RandomState::new().hash_one(request.moves.len());
     let search = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        match bot {
-            Bot::Search(limits) => {
+        match player {
+            Player::Level(Bot::Search(limits)) => {
                 Searcher::new(2).search(&game, limits, &stop, |_| {}).map(|o| (o.best, o.score, o.depth, o.nodes))
             }
-            Bot::Human(style) => {
+            Player::Level(Bot::Human(style)) => {
                 chess_engine::human::choose(&game, &style, seed, &stop).map(|c| (c.best, c.score, style.depth, 0))
             }
+            Player::Genes(eval, limits) => Searcher::with_evaluator(2, eval)
+                .search(&game, limits, &stop, |_| {})
+                .map(|o| (o.best, o.score, o.depth, o.nodes)),
         }
     });
     match search.await {

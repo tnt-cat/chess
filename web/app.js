@@ -4,12 +4,16 @@ const read=(k,d)=>{try{return JSON.parse(localStorage.getItem('vix.'+k))??d}catc
 function save(k,v){try{localStorage.setItem('vix.'+k,JSON.stringify(v))}catch{$('#warning').textContent='Не удалось сохранить данные в браузере.'}}
 const prefs=read('prefs',{coords:true,hints:true,theme:0}), archive=read('archive',[])
 let game=read('game',null), board=new Chess(), cursor=game?.moves.length||0, flipped=game?.human==='b', selected='',drag,botTimer
-let mode='bot',side='w',time=15,customMinutes=20,level=2,draggedMove=false
+let mode='bot',side='w',time=15,customMinutes=20,draggedMove=false
 const names={w:'Белые',b:'Чёрные'}, other=c=>c==='w'?'b':'w'
 const btn=(a,label,cls='',attr='')=>'<button data-a="'+a+'" class="'+cls+'" '+attr+'>'+label+'</button>'
 const opt=(a,label,on,title='')=>btn(a,label,'option'+(on?' on':''),'aria-pressed="'+on+'" title="'+title+'"')
 const avatar=bot=>'<span class="avatar '+(bot?'bot':'')+'">'+icon(bot?'bot':'user')+'</span>'
-prefs.speed??=180;prefs.sound??=true
+prefs.speed??=180;prefs.sound??=true;prefs.botPause??=true;prefs.adaptive??=true
+// Bot levels (API 1-5). Games saved before levels 1-2 existed used 1-3 for today's 3-5.
+const levels=['Новичок','Любитель','Опытный','Сильный','Максимум'],levelName=l=>levels[(l||1)-1]||levels[0]
+for(const g of [game,...archive])if(g&&g.mode==='bot'&&!g.scale){g.level=Math.min(5,(g.level||1)+2);g.scale=2}
+let level=Math.min(5,Math.max(1,prefs.level||2))
 $('#brand').innerHTML=piece('n','w')+'<span>Chess</span>'
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(prefs.sound)Effects.unlock()},{passive:true})
 document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',icon(b.dataset.a)))
@@ -22,7 +26,7 @@ function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
  const bot=isBot(c), label=bot?'Chess Engine':(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
- return avatar(bot)+'<div><strong>'+label+'</strong><small>'+(bot?'Свой движок · уровень '+(game.level||1):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
+ return avatar(bot)+'<div><strong>'+label+'</strong><small>'+(bot?'Свой движок · '+levelName(game.level):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
  const last=board.history({verbose:true}).at(-1), legal=selected&&prefs.hints?board.moves({square:selected,verbose:true}):[]
@@ -37,7 +41,7 @@ function draw(){
 function setup(){
  const choices=(label,values)=>'<h3>'+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
  return '<h2>Новая партия</h2><div class="row">'+opt('mode-bot',icon('bot')+'С ботом',mode==='bot')+opt('mode-local',icon('people')+'Вдвоём',mode==='local')+'</div>'+
- (mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Глубина поиска</h3><div class="row">'+['Быстро','Обычно','Глубже'].map((t,i)=>opt('level-'+(i+1),t,level===i+1)).join('')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
+ (mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
  '<p>У каждого игрока свой запас времени. Секунды после хода не добавляются.</p>'+
  choices('Пуля',[1,2])+choices('Блиц',[3,5])+choices('Рапид',[10,15,30])+
  '<div class="row extra">'+opt('time-0','Без времени',time===0)+opt('custom','Своё время',time===-1)+'</div>'+
@@ -94,7 +98,7 @@ function match(){
  (board.inCheck()?'Шах! ':'')+(isBot(board.turn())?(botError?'Ход бота':'Бот думает…'):'Ход '+(board.turn()==='w'?'белых':'чёрных'))
  const winner=game.score==='1-0'?'Белые победили':'Чёрные победили'
  $('#celebration').innerHTML=game.result&&showResult&&!reviewing?
- '<div class="result">'+piece('k',game.score==='1-0'?'w':'b')+'<strong>'+(mate?'Мат!':'Партия окончена')+'</strong><span>'+(mate?winner:game.result)+' · '+game.score+'</span>'+btn('review','Разобрать партию')+btn('dismiss','Посмотреть позицию')+'</div>':''
+ '<div class="result">'+piece('k',game.score==='1-0'?'w':'b')+'<strong>'+(mate?'Мат!':'Партия окончена')+'</strong><span>'+(mate?winner:game.result)+' · '+game.score+'</span>'+(game.levelNote?'<small>'+game.levelNote+'</small>':'')+btn('review','Разобрать партию')+btn('dismiss','Посмотреть позицию')+'</div>':''
  return '<div class="status" role="status">'+status+'</div><div class="actions">'+
  (reviewing?btn('go-'+game.moves.length,'К последнему ходу','option'):game.result?btn('result',game.score,'option'):btn('draw','Ничья','option')+btn('resign','Сдаться','option'))+
  btn('new','Новая партия','option')+btn('home','Меню','option')+'</div>'
@@ -126,8 +130,16 @@ function clocks(){
   el.classList.toggle('active',!!active)
  }
 }
+function adapt(score){
+ if(game.mode!=='bot'||game.imported||!prefs.adaptive||score==='1/2-1/2')return
+ const won=(score==='1-0')===(game.human==='w'),next=Math.min(5,Math.max(1,(game.level||1)+(won?1:-1)))
+ if(next===game.level)return
+ level=prefs.level=next;save('prefs',prefs)
+ game.levelNote='Следующая партия: уровень «'+levelName(next)+'»'
+}
 function finish(label,score){
  if(prefs.sound)Effects.sound('end')
+ adapt(score)
  showResult=true;screen='play';cursor=game.moves.length;rebuild()
  game.result=label;game.score=score;game.since=0;game.date=new Date().toLocaleDateString('ru')
  game.id=crypto.randomUUID();game.finishedAt=Date.now()
@@ -158,7 +170,7 @@ function begin(source){
  screen='play';showResult=false
  const human=side==='r'?(Math.random()<.5?'w':'b'):side,initial=source?0:(time===-1?customMinutes:time)*60000
  const moves=source?.history()||[],start=source?.history({verbose:true})[0]?.before||source?.fen()||ChessCore.DEFAULT_POSITION
- game={level,imported:!!source,mode:source?'local':mode,human:source?'w':human,start,moves,initial,w:initial,b:initial,inc:0,since:0,turn:source?.turn()||'w'}
+ game={level,scale:2,imported:!!source,mode:source?'local':mode,human:source?'w':human,start,moves,initial,w:initial,b:initial,inc:0,since:0,turn:source?.turn()||'w'}
  cursor=moves.length;flipped=game.human==='b';rebuild();adjudicate()
 }
 function move(m){
@@ -175,17 +187,33 @@ async function ready(){
  if(location.protocol==='file:')return false
  try{return (await fetch('/api/ready',{signal:AbortSignal.timeout(4000)})).ok}catch{return false}
 }
+// The bot answers in milliseconds; a short human-like pause reads better (can be turned off).
+function thinkTime(){
+ if(!prefs.botPause)return 0
+ const ms=game.moves.length<6?300+Math.random()*500:600+Math.random()*1400
+ const left=game.initial?game[game.turn]:Infinity
+ return Math.min(ms,left/40)
+}
+function pause(ms,signal){
+ return new Promise(done=>{
+  if(ms<=0||signal.aborted)return done()
+  const t=setTimeout(done,ms)
+  signal.addEventListener('abort',()=>{clearTimeout(t);done()},{once:true})
+ })
+}
 async function schedule(){
  if(botJob&&botJob.game===game&&!game.result&&botJob.ply===game.moves.length)return
  botJob?.controller.abort();botJob=null
  if(!game||game.result||!isBot(game.turn)||botError)return
  const job=botJob={game,ply:game.moves.length,controller:new AbortController()}
- const timer=setTimeout(()=>job.controller.abort(),12000)
+ const timer=setTimeout(()=>job.controller.abort(),12000),started=performance.now()
  try{
   const moves=full().history({verbose:true}).map(m=>m.from+m.to+(m.promotion||''))
   const response=await fetch('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:game.start||ChessCore.DEFAULT_POSITION,moves,level:game.level||1}),signal:job.controller.signal})
   if(!response.ok)throw Error('engine')
   const data=await response.json()
+  clearTimeout(timer)
+  await pause(thinkTime()-(performance.now()-started),job.controller.signal)
   if(botJob!==job||game.result)return
   const reviewing=cursor<game.moves.length?cursor:null
   cursor=game.moves.length;rebuild()
@@ -317,7 +345,7 @@ function editProfile(){
 function settings(){
  const select=(key,label,options)=>'<label>'+label+'<select id="'+key+'">'+options.map(([v,t])=>'<option value="'+v+'" '+(Number(prefs[key])===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'
  modal('Настройки',select('theme','Цвет доски',[[0,'Шалфей'],[1,'Орех'],[2,'Сланец']])+select('speed','Перемещение фигур',[[0,'Без анимации'],[100,'Быстро'],[180,'Обычно'],[320,'Медленно']])+
- [['coords','Координаты'],['hints','Возможные ходы'],['sound','Звуки ходов и результата']].map(([k,t])=>'<div><label><input type="checkbox" id="'+k+'" '+(prefs[k]?'checked':'')+'> '+t+'</label></div>').join(''))
+ [['coords','Координаты'],['hints','Возможные ходы'],['sound','Звуки ходов и результата'],['botPause','Бот делает паузу, будто думает']].map(([k,t])=>'<div><label><input type="checkbox" id="'+k+'" '+(prefs[k]?'checked':'')+'> '+t+'</label></div>').join(''))
 }
 function historyDialog(){modal('История партий',records())}
 function replaceGame(fn){
@@ -345,7 +373,8 @@ document.addEventListener('click',async e=>{
  case 'custom':time=-1;break
  case 'retryBot':botError='';break
  case 'resume':screen='play';cursor=game.moves.length;reviewOpen=!!game.result;showResult=false;rebuild();break
- case 'level':level=+v;break
+ case 'level':level=prefs.level=+v;save('prefs',prefs);break
+ case 'adaptive':prefs.adaptive=!prefs.adaptive;save('prefs',prefs);break
  case 'review':showResult=false;reviewOpen=true;render();$('#analysis').scrollIntoView({block:'nearest'});return
  case 'hideReview':cancelAnalysis();reviewOpen=false;break
  case 'analyse':return analyse()
@@ -419,7 +448,7 @@ function looksFen(s){return s.trim().split(/\s/)[0].split('/').length===8}
 document.addEventListener('input',e=>{if(e.target.id==='minutes'&&e.target.validity.valid&&e.target.value)customMinutes=Number(e.target.value)})
 dialog.onchange=e=>{
  const k=e.target.id
- if(!['theme','speed','coords','hints','sound','privateColors'].includes(k))return
+ if(!['theme','speed','coords','hints','sound','privateColors','botPause'].includes(k))return
  prefs[k]=['theme','speed'].includes(k)?Number(e.target.value):e.target.checked
  save('prefs',prefs);theme();document.body.classList.toggle('noMotion',!prefs.speed)
  if(k==='privateColors')profile()

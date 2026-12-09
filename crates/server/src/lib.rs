@@ -29,7 +29,8 @@ use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
 
 use chess_core::{Game, Position};
-use chess_engine::{level_limits, Score, Searcher};
+use chess_engine::{bot_level, Bot, Score, Searcher};
+use std::hash::BuildHasher;
 
 use analysis::{Analyzer, AnalyzerError};
 
@@ -195,8 +196,8 @@ fn white_score(score: Score, position: &Position) -> ScoreJson {
 }
 
 async fn bot_move(State(state): State<Arc<AppState>>, Json(request): Json<MoveRequest>) -> Response {
-    let Some(limits) = level_limits(request.level) else {
-        return error(StatusCode::BAD_REQUEST, "level must be 1, 2 or 3");
+    let Some(bot) = bot_level(request.level) else {
+        return error(StatusCode::BAD_REQUEST, "level must be from 1 to 5");
     };
     let game = match load_game(request.start.as_deref(), &request.moves) {
         Ok(game) => game,
@@ -212,20 +213,29 @@ async fn bot_move(State(state): State<Arc<AppState>>, Json(request): Json<MoveRe
     let stop = Arc::new(AtomicBool::new(false));
     let _stop_guard = StopOnDrop(stop.clone());
     let position = game.current().clone();
+    // A fresh random seed per request, from the standard library (no extra dependency).
+    let seed = std::collections::hash_map::RandomState::new().hash_one(request.moves.len());
     let search = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        Searcher::new(2).search(&game, limits, &stop, |_| {})
+        match bot {
+            Bot::Search(limits) => {
+                Searcher::new(2).search(&game, limits, &stop, |_| {}).map(|o| (o.best, o.score, o.depth, o.nodes))
+            }
+            Bot::Human(style) => {
+                chess_engine::human::choose(&game, &style, seed, &stop).map(|c| (c.best, c.score, style.depth, 0))
+            }
+        }
     });
     match search.await {
-        Ok(Some(outcome)) => {
+        Ok(Some((best, score, depth, nodes))) => {
             let legal = position.legal_moves();
-            let san = chess_core::san::to_san(&position, outcome.best, &legal);
+            let san = chess_core::san::to_san(&position, best, &legal);
             Json(json!({
-                "move": outcome.best.uci(),
+                "move": best.uci(),
                 "san": san,
-                "score": white_score(outcome.score, &position),
-                "depth": outcome.depth,
-                "nodes": outcome.nodes,
+                "score": white_score(score, &position),
+                "depth": depth,
+                "nodes": nodes,
             }))
             .into_response()
         }

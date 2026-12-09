@@ -48,6 +48,12 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   await page.waitForSelector('.track [data-a="go-1"]')
   const first=await page.innerText('.track [data-a="go-1"]')
   assert.match(first,/^1\. \S+/,first)
+  assert.match(await page.innerText('main'),/Новичок/)
+
+  // Adaptive level: losing (resigning) at "Любитель" lowers the next game to "Новичок".
+  await click('new');await click('mode-bot');await click('level-2');await click('side-w');await click('start')
+  await click('resign')
+  await page.waitForFunction(()=>/Новичок/.test(document.querySelector('#celebration').innerText))
 
   // Review an imported game with Stockfish on the server.
   await click('home');await click('io')

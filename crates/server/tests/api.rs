@@ -138,11 +138,27 @@ async fn bot_plays_a_legal_move() {
 }
 
 #[tokio::test]
+async fn every_level_answers_with_a_legal_move() {
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4"];
+    for level in 1..=5 {
+        let body = format!(r#"{{"moves":["e2e4","e7e5","g1f3","b8c6","f1c4"],"level":{level}}}"#);
+        let (status, _, reply) = send(app(false), post("/api/move", &body)).await;
+        assert_eq!(status, StatusCode::OK, "level {level}: {reply}");
+        let mv = serde_json::from_str::<Value>(&reply).unwrap()["move"].as_str().unwrap().to_string();
+        let mut all: Vec<&str> = moves.to_vec();
+        all.push(&mv);
+        assert!(chess_core::Game::from_uci("startpos", &all).is_ok(), "level {level} played {mv}");
+    }
+}
+
+#[tokio::test]
 async fn rejects_bad_move_requests() {
     let cases = [
         (r#"{"moves":["e2e5"],"level":1}"#, StatusCode::UNPROCESSABLE_ENTITY),
         (r#"{"moves":["e2e4\nquit"],"level":1}"#, StatusCode::BAD_REQUEST),
         (r#"{"moves":[],"level":9}"#, StatusCode::BAD_REQUEST),
+        (r#"{"moves":[],"level":0}"#, StatusCode::BAD_REQUEST),
+        (r#"{"moves":[],"level":6}"#, StatusCode::BAD_REQUEST),
         (r#"{"moves":[],"level":1,"extra":true}"#, StatusCode::UNPROCESSABLE_ENTITY),
         (r#"{"start":"bad","moves":[],"level":1}"#, StatusCode::UNPROCESSABLE_ENTITY),
         (r#"{"moves":["f2f3","e7e5","g2g4","d8h4"],"level":1}"#, StatusCode::CONFLICT),

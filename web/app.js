@@ -2,7 +2,7 @@ ChessCore.start(()=>{
 const $=s=>document.querySelector(s), Chess=ChessCore.Chess, dialog=$('dialog')
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem('vix.'+k))??d}catch{return d}}
 function save(k,v){try{localStorage.setItem('vix.'+k,JSON.stringify(v))}catch{$('#warning').textContent='Не удалось сохранить данные в браузере.'}}
-const prefs=read('prefs',{coords:true,hints:true,theme:0}), archive=read('archive',[])
+const prefs=read('prefs',{coords:true,hints:true,theme:2}), archive=read('archive',[])
 let game=read('game',null), board=new Chess(), cursor=game?.moves.length||0, flipped=game?.human==='b', selected='',drag,botTimer
 let mode='bot',side='w',time=15,customMinutes=20,draggedMove=false
 const names={w:'Белые',b:'Чёрные'}, other=c=>c==='w'?'b':'w'
@@ -14,19 +14,20 @@ prefs.speed??=180;prefs.sound??=true;prefs.botPause??=true;prefs.adaptive??=true
 const levels=['Новичок','Любитель','Опытный','Сильный','Максимум'],levelName=l=>levels[(l||1)-1]||levels[0]
 for(const g of [game,...archive])if(g&&g.mode==='bot'&&!g.scale){g.level=Math.min(5,(g.level||1)+2);g.scale=2}
 let level=Math.min(5,Math.max(1,prefs.level||2))
-$('#brand').innerHTML=piece('n','w')+'<span>Chess</span>'
+$('#brand').innerHTML='<span class="brand-mark">'+piece('n','w')+'</span><span>Chess</span>'
+$('#hamburger').innerHTML=icon('menu')
+$('dialog form button').innerHTML=icon('close')
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(prefs.sound)Effects.unlock()},{passive:true})
-document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',icon(b.dataset.a)))
+document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',illustration(b.dataset.a)))
 $('aside').insertAdjacentHTML('beforeend','<p id="warning" role="status"></p>')
 $('#panel').insertAdjacentHTML('afterend','<section id="analysis"></section>')
-$('#tools').innerHTML=btn('flip',icon('flip')+'Развернуть')+btn('io',icon('file')+'PGN / FEN')+btn('settings',icon('gear')+'Настройки')
-function modal(title,body){$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
+function modal(title,body){$('article').innerHTML='<h2 id="dialog-title">'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
 function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice(0,cursor)||[])board.move(m);selected=''}
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
  const bot=isBot(c), label=bot?'Chess Engine':(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
- return avatar(bot)+'<div><strong>'+label+'</strong><small>'+(bot?'Свой движок · '+levelName(game.level):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
+ return avatar(bot)+'<div><strong>'+label+'</strong><small>'+(bot?levelName(game.level):'')+'</small></div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
  const last=board.history({verbose:true}).at(-1), legal=selected&&prefs.hints?board.moves({square:selected,verbose:true}):[]
@@ -41,7 +42,7 @@ function draw(){
 function setup(){
  const choices=(label,values)=>'<h3>'+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
  return '<h2>Новая партия</h2><div class="row">'+opt('mode-bot',icon('bot')+'С ботом',mode==='bot')+opt('mode-local',icon('people')+'Вдвоём',mode==='local')+'</div>'+
- (mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
+ (mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="adaptive">'+opt('adaptive','Подстраиваться под мои результаты <span class="switch" aria-hidden="true"></span>',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
  '<p>У каждого игрока свой запас времени. Секунды после хода не добавляются.</p>'+
  choices('Пуля',[1,2])+choices('Блиц',[3,5])+choices('Рапид',[10,15,30])+
  '<div class="row extra">'+opt('time-0','Без времени',time===0)+opt('custom','Своё время',time===-1)+'</div>'+
@@ -49,47 +50,42 @@ function setup(){
  '<h3>'+(mode==='bot'?'Ваш цвет':'Сторона доски')+'</h3><div class="row colors">'+opt('side-w',piece('k','w'),side==='w','Белые')+opt('side-r','<span class="split"></span>',side==='r','Случайно')+opt('side-b',piece('k','b'),side==='b','Чёрные')+'</div><p id="setupError" role="alert"></p>'+btn('start','Начать партию '+icon('arrow'),'primary')
 }
 let screen='menu',showResult=false
-$('#brand').dataset.a='home'
-$('#brand').tabIndex=0
-$('#brand').setAttribute('role','button')
-$('#brand').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('#brand').click()}}
 const escapeText=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const me=read('player',{name:'Игрок',country:'',avatar:'n',created:new Date().toLocaleDateString('ru')})
 save('player',me)
 const face=()=>'<span class="face">'+piece(me.avatar,'w')+'</span>'
 function records(limit=archive.length){
- return archive.slice(0,limit).map((g,i)=>btn('record-'+i,'<span>'+icon(g.mode==='bot'?'bot':'people')+'</span><span><strong>'+escapeText(g.imported?'Импорт':g.mode==='bot'?'С ботом':'Локальная партия')+'</strong><small>'+escapeText(g.date)+' · '+escapeText(PlayerStats.duration(g))+'</small></span><b>'+escapeText(g.score)+'</b>','choice record')).join('')||'<p>Сыграй первую партию, и её можно будет открыть здесь для разбора.</p>'
+ return archive.slice(0,limit).map((g,i)=>btn('record-'+i,'<span>'+icon(g.mode==='bot'?'bot':'people')+'</span><span><strong>'+escapeText(g.imported?'Импорт':g.mode==='bot'?'С ботом':'Локальная партия')+'</strong><small>'+escapeText(g.date)+' · '+escapeText(PlayerStats.duration(g))+'</small></span><b>'+escapeText(g.result||'Партия')+'</b>','choice record')).join('')||'<p>Сыграй первую партию, и её можно будет открыть здесь для разбора.</p>'
+}
+function modeChoice(a,k,title,detail=''){
+ return btn(a,'<span class="tile-icon">'+illustration(k)+'</span><span><strong>'+title+'</strong>'+(detail?'<small>'+detail+'</small>':'')+'</span>'+icon('arrow'),'choice')
+}
+function modes(){
+ return '<div class="mode-list">'+modeChoice('choose-bot','bot','С ботом')+modeChoice('choose-local','local','Вдвоём','На одном устройстве')+
+ modeChoice('io','position','Импорт / экспорт','PGN или FEN')+modeChoice('online','online','По сети','Скоро')+modeChoice('friends','friends','С другом по ссылке','Скоро')+'</div>'
 }
 function menu(){
- const choice=(a,k,title,detail)=>btn(a,icon(k)+'<span><strong>'+title+'</strong><small>'+detail+'</small></span>'+icon('arrow'),'choice')
- return '<div class="welcome">'+btn('profile',face()+'<span>'+escapeText(me.name)+'<small>Личный профиль</small></span>')+btn('archive',archive.length+' '+(archive.length===1?'партия':'в истории'))+'</div>'+
- (game&&!game.result?choice('resume','clock','Продолжить партию',game.mode==='bot'?'Против Chess Engine':'На одном устройстве'):'')+
- '<div class="hero"><div><small>CHESS</small><h1>Начать партию</h1>'+btn('choose-bot','Играть с ботом '+icon('arrow'),'primary')+'</div>'+piece('n','w')+'</div>'+
- '<div class="choices">'+choice('online','online','Играть по сети','Подбор соперника · позже')+
- choice('friends','friends','Играть с другом','Приглашение · позже')+
- choice('choose-local','local','Играть локально','Вдвоём за одной доской')+
- choice('io','position','Из позиции','Открыть FEN или PGN')+'</div>'+
- '<section class="recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история '+icon('arrow'))+'</div>'+records(4)+'</section>'
+ return '<section class="hero" aria-labelledby="home-title"><div class="hero-copy"><h1 id="home-title">Шахматы</h1>'+btn('playmenu','Играть '+icon('arrow'),'primary')+'</div>'+
+ '<div class="hero-art" aria-hidden="true"><div class="hero-grid"></div>'+piece('n','w')+'</div></section>'+
+ (game&&!game.result?modeChoice('resume','clock','Продолжить партию'):'')+
+ '<section class="recent"><div class="section-heading"><h2>Последние партии</h2>'+btn('archive','Вся история '+icon('arrow'))+'</div>'+records(4)+'</section>'
 }
 function ribbon(){
- const first=new Chess(game.start),offset=first.turn()==='b'?1:0
- const moves=game.moves.map((m,i)=>{
-  const n=i+offset,number=first.moveNumber()+Math.floor(n/2)
-  const prefix=n%2===0?number+'. ':i===0?number+'… ':''
-  return btn('go-'+(i+1),prefix+m,cursor===i+1?'current':'',cursor===i+1?'aria-current="step"':'')
- }).join('')
- const arrow=(n,label,title,disabled)=>btn('go-'+Math.max(0,n),label,'step','aria-label="'+title+'" '+(disabled?'disabled':''))
- const end=game.moves.length
- $('#ribbon').innerHTML=arrow(cursor-1,'‹','Предыдущий ход',!cursor)+
- '<div class="track" aria-label="Ходы партии">'+btn('go-0','Старт',cursor===0?'current':'')+(moves||'<small>Здесь появятся ходы</small>')+(game.score?'<b>'+game.score+'</b>':'')+'</div>'+
- arrow(cursor+1,'›','Следующий ход',cursor===end)+arrow(end,'»','К последнему ходу',cursor===end)
- const track=$('.track'),current=$('.track .current')
- track.scrollLeft=cursor===end?track.scrollWidth:current.offsetLeft-(track.clientWidth-current.offsetWidth)/2
- track.onwheel=e=>{
-  if(Math.abs(e.deltaY)<=Math.abs(e.deltaX))return
-  const before=track.scrollLeft
-  track.scrollLeft+=e.deltaY
-  if(track.scrollLeft!==before)e.preventDefault()
+ const first=new Chess(game.start),offset=first.turn()==='b'?1:0,pairs=[]
+ game.moves.forEach((move,i)=>{
+  const n=i+offset,row=Math.floor(n/2)
+  const pair=pairs[row]??={number:first.moveNumber()+row,white:'',black:''}
+  const current=cursor===i+1
+  pair[n%2?'black':'white']=btn('go-'+(i+1),escapeText(move),current?'current':'',current?'aria-current="step"':'')
+ })
+ const track=$('.track')
+ track.innerHTML=pairs.map(({number,white,black})=>'<div class="move-pair"><span>'+number+'.</span>'+(white||'<span aria-hidden="true"></span>')+black+'</div>').join('')
+ $('#ribbon').hidden=!pairs.length
+ const current=track.querySelector('.current')
+ if(current){
+  const cell=current.getBoundingClientRect(),area=track.getBoundingClientRect()
+  track.scrollTop+=cell.top-area.top-(track.clientHeight-current.offsetHeight)/2
+  track.scrollLeft+=cell.left-area.left-(track.clientWidth-current.offsetWidth)/2
  }
 }
 function match(){
@@ -98,20 +94,25 @@ function match(){
  (board.inCheck()?'Шах! ':'')+(isBot(board.turn())?(botError?'Ход бота':'Бот думает…'):'Ход '+(board.turn()==='w'?'белых':'чёрных'))
  const winner=game.score==='1-0'?'Белые победили':'Чёрные победили'
  $('#celebration').innerHTML=game.result&&showResult&&!reviewing?
- '<div class="result">'+piece('k',game.score==='1-0'?'w':'b')+'<strong>'+(mate?'Мат!':'Партия окончена')+'</strong><span>'+(mate?winner:game.result)+' · '+game.score+'</span>'+(game.levelNote?'<small>'+game.levelNote+'</small>':'')+btn('review','Разобрать партию')+btn('dismiss','Посмотреть позицию')+'</div>':''
- return '<div class="status" role="status">'+status+'</div><div class="actions">'+
- (reviewing?btn('go-'+game.moves.length,'К последнему ходу','option'):game.result?btn('result',game.score,'option'):btn('draw','Ничья','option')+btn('resign','Сдаться','option'))+
- btn('new','Новая партия','option')+btn('home','Меню','option')+'</div>'
+ '<div class="result">'+piece('k',game.score==='1-0'?'w':'b')+'<strong>'+(mate?'Мат!':'Партия окончена')+'</strong><span>'+escapeText(mate?winner:game.result)+'</span>'+(game.levelNote?'<small>'+game.levelNote+'</small>':'')+btn('review','Разобрать партию')+btn('dismiss','Посмотреть позицию')+'</div>':''
+ return '<div class="match-head"><p class="status" role="status">'+escapeText(status)+'</p><div class="match-controls">'+
+ (game.mode==='bot'?btn('flip',icon('flip'),'bot-flip','aria-label="Развернуть доску" title="Развернуть доску"'):'')+
+ (game.result?'':btn('endmenu',icon('more'),'match-end','aria-label="Завершить партию" aria-haspopup="dialog" title="Завершить партию"'))+
+ '</div></div>'
 }
 function render(){
- document.querySelector('.profile').innerHTML=face()+escapeText(me.name)
- document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':'playmenu')))
+ document.querySelector('.profile').innerHTML=face()+'<span>'+escapeText(me.name)+'</span>'
+ document.querySelectorAll('nav button').forEach(button=>{
+  const current=button.dataset.a===(screen==='menu'?'home':'playmenu')
+  if(current)button.setAttribute('aria-current','page')
+  else button.removeAttribute('aria-current')
+ })
  document.body.classList.toggle('noMotion',!prefs.speed)
  const playing=screen==='play'&&!!game
  $('#lobby').hidden=playing
  $('main').hidden=!playing
  if(!playing){
-  $('#lobby').innerHTML=screen==='setup'?'<div class="config">'+btn('home','‹  В меню')+setup()+'</div>':menu()
+  $('#lobby').innerHTML=screen==='setup'?'<div class="config">'+btn('playmenu',icon('back')+'Режимы','back')+setup()+'</div>':menu()
   schedule()
   return
  }
@@ -241,17 +242,19 @@ function analysisPanel(){
  box.replaceChildren()
  if(original)box.innerHTML=btn('restore','Вернуться к разбору','option')
  if(!game.result&&!game.imported)return
- if(!reviewOpen){box.innerHTML+=btn('review','Разбор партии · Stockfish','primary');return}
+ if(!reviewOpen){box.innerHTML+=btn('review','Разобрать партию','primary');return}
  const report=partial||game.report
- let html='<h2>Разбор партии</h2>'
- if(analysisJob)html+='<p>Анализ позиций · '+(partial?.rows.length||0)+' / '+(game.moves.length+1)+'</p>'+btn('cancel','Остановить','option')
- else if(!report)html+='<p>Разбор выполнит Stockfish на сервере Chess. Ходы партии отправляются только на этот сервер.</p>'+btn('analyse','Начать разбор','primary')
+ let html='<div class="review-title"><h2>Разбор</h2><small>Stockfish</small></div>'
+ if(analysisJob){
+  const total=game.moves.length+1,done=partial?.rows.length||0
+  html+='<div class="review-progress"><p>Анализ позиций <b>'+done+' / '+total+'</b></p><progress value="'+done+'" max="'+total+'" aria-label="Процесс анализа"></progress></div>'+btn('cancel','Остановить','option')
+ }else if(!report)html+=btn('analyse','Начать разбор','primary')
  if(report){
   const rows=report.rows,p=rows[cursor],prev=rows[cursor-1]
   html+='<small>'+report.version+' · '+report.nodes+' узлов на позицию · оценка за белых</small>'
   html+='<div class="plot" aria-label="Оценка по ходам">'+rows.map((r,i)=>{
    const v=r.mate!==null?Math.sign(r.mate):Math.tanh(r.cp/450)
-   return btn('go-'+i,'<i style="height:'+Math.max(2,Math.abs(v)*49)+'%;'+(v>=0?'bottom':'top')+':50%"></i>',(i===cursor?'here ':'')+(v<0?'negative':''),'title="'+(i?game.moves[i-1]:'Старт')+' · '+scoreText(r)+'"')
+   return btn('go-'+i,'<i style="height:'+Math.max(2,Math.abs(v)*49)+'%;'+(v>=0?'bottom':'top')+':50%"></i>',(i===cursor?'here ':'')+(v<0?'negative':''),(i?'title="'+escapeText(game.moves[i-1]+' · '+scoreText(r))+'"':'disabled aria-label="Исходная оценка"'))
   }).join('')+'</div>'
   if(p){
    html+='<h3>'+scoreText(p)+(p.depth?' · глубина '+p.depth:'')+'</h3>'
@@ -264,7 +267,7 @@ function analysisPanel(){
   if(errors)html+='<h3>Где потеряна оценка</h3>'+errors
   html+='<p><small>Потеря указана в процентных пунктах ожидаемого результата. Пороги Chess — 5, 12 и 25 п. п. Оценка зависит от глубины поиска.</small></p>'
  }
- box.innerHTML+=html+btn('hideReview','Свернуть разбор','option')
+ box.innerHTML+=html+btn('hideReview','Свернуть','option')+btn('io','Экспорт партии','option')
  if(analysisError){const error=document.createElement('p');error.className='error';error.textContent=analysisError;box.append(error)}
  const plot=box.querySelector('.plot'),here=plot?.querySelector('.here')
  if(here)plot.scrollLeft=here.offsetLeft-plot.clientWidth/2
@@ -322,22 +325,21 @@ function full(){
  b.setHeader('Result',game?.score||'*')
  return b
 }
-const themes=[['#e7e9d9','#76968a'],['#f1daba','#ad7957'],['#e0e8f0','#718ba8']]
+const themes=[['#e7e9d9','#76968a'],['#f1daba','#ad7957'],['#e7e4df','#78879e']]
 function theme(){['--light','--dark'].forEach((k,i)=>document.documentElement.style.setProperty(k,themes[prefs.theme][i]))}
 function profile(){
- const p=PlayerStats.summarize(archive)
- const byColor=c=>{
-  const games=archive.filter(g=>!g.imported&&g.mode==='bot'&&g.human===c)
-  return games.length?Math.round(100*games.filter(g=>PlayerStats.outcome(g)==='win').length/games.length)+'%':'—'
+ const stats=Data.playerStats(),bot=stats.vsBots
+ const row=items=>'<div class="ratings">'+items.map(([label,value])=>'<span><b>'+value+'</b>'+label+'</span>').join('')+'</div>'
+ const ratio=items=>{
+  const count=items.win+items.draw+items.loss
+  return count?Math.round(100*items.win/count)+'%':'—'
  }
- modal('Мой профиль','<div class="welcome">'+face()+'<div><b>'+escapeText(me.name)+'</b><small>'+escapeText(me.country||'Страна не указана')+' · локальный профиль с '+escapeText(me.created)+'</small></div>'+btn('edit','Изменить')+'</div>'+
- '<h3>Партии с людьми · Elo</h3><div class="ratings">'+['Пуля','Блиц','Рапид'].map(t=>'<span>'+t+'<b>—</b></span>').join('')+'</div>'+
- '<p>Рейтинг и график появятся после первых рейтинговых партий по сети. Локальные игры на Elo не влияют.</p>'+
- '<h3>Против ботов · '+p.bot+'</h3><div class="ratings"><span>Победы<b>'+p.win+'</b></span><span>Ничьи<b>'+p.draw+'</b></span><span>Поражения<b>'+p.loss+'</b></span></div>'+
- '<p>Рейтинг против ботов пока не рассчитан.</p>'+
- '<label><input type="checkbox" id="privateColors" '+(prefs.privateColors?'checked':'')+'> Показывать мне победы по цвету</label>'+
- (prefs.privateColors?'<p>Белыми — '+byColor('w')+' · чёрными — '+byColor('b')+'<br><small>Только в твоём профиле</small></p>':'')+
- '<h3>Всего в истории · '+p.total+'</h3><p>Локальные — '+p.local+' · импортированные — '+p.imported+'</p>'+btn('archive','Вся история партий','primary'))
+ modal('Профиль','<div class="welcome">'+face()+'<div><b>'+escapeText(me.name)+'</b><small>'+escapeText(me.country||'Локальный профиль')+'</small></div>'+btn('edit','Изменить')+'</div>'+
+ '<h3>Против ботов</h3>'+row([['Победы',bot.win],['Ничьи',bot.draw],['Поражения',bot.loss]])+
+ row([['Процент побед',bot.winRate===null?'—':bot.winRate+'%'],['Лучшая серия',bot.streak.bestWin],['Всего партий',stats.games.total]])+
+ '<label><input type="checkbox" id="privateColors" '+(prefs.privateColors?'checked':'')+'> Победы по цвету</label>'+
+ (prefs.privateColors?row([['Белыми',ratio(bot.byColor.w)],['Чёрными',ratio(bot.byColor.b)]]):'')+
+ '<h3>Последние партии</h3>'+records(3)+btn('archive','Вся история','option'))
 }
 function editProfile(){
  modal('Изменить профиль','<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label><label>Страна<input id="country" maxlength="48" value="'+escapeText(me.country)+'"></label><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+btn('saveProfile','Сохранить','primary'))
@@ -363,7 +365,8 @@ document.addEventListener('click',async e=>{
   $('#hamburger').setAttribute('aria-expanded',String(open));return
  }
  case 'home':screen='menu';break
- case 'playmenu':screen='menu';break
+ case 'playmenu':return modal('Играть',modes())
+ case 'endmenu':return modal('Завершить партию','<div class="row">'+btn('draw','Предложить ничью','option')+btn('resign','Сдаться','option')+'</div>')
  case 'friends':return modal('Игра с другом','<p>Сетевые приглашения появятся позже. Можно будет выбрать друга, отправить ссылку или поделиться кодом.</p>'+btn('local','Сыграть на одном устройстве','primary'))
  case 'learn':return modal('Обучение','<p>Уроки пока в разработке. Уже можно разобрать свои ходы и переиграть позицию.</p>'+btn('analysis','К разбору','primary'))
  case 'puzzles':return modal('Задачи','<p>Раздел задач пока в разработке.</p>')
@@ -390,11 +393,10 @@ document.addEventListener('click',async e=>{
   if(!original)return
   cancelAnalysis();game=original.game;cursor=original.cursor;flipped=original.flipped
   original=null;save('original',null);save('game',game);reviewOpen=true;showResult=false;rebuild();break
- case 'choose':mode=v;screen='setup';break
+ case 'choose':dialog.close();mode=v;screen='setup';break
  case 'online':return modal('Игра онлайн','<p>Для игры по сети нужен сервер. Пока можно сыграть с человеком на одном устройстве.</p>'+btn('local','Играть локально','primary'))
  case 'local':dialog.close();mode='local';screen='setup';break
  case 'dismiss':showResult=false;break
- case 'result':showResult=true;break
  case 'mode':mode=v;break
  case 'side':side=v;break
  case 'time':time=+v;break
@@ -409,7 +411,6 @@ document.addEventListener('click',async e=>{
  }
  case 'flip':flipped=!flipped;break
  case 'go':showResult=false;cursor=+v;rebuild();break
- case 'new':screen='setup';mode=game.mode;break
  case 'promote':dialog.close();return move({from:selected,to:dialog.dataset.to,promotion:v})
  case 'resign':if(confirm('Сдаться и завершить партию?')&&tick())win(other(game.mode==='bot'?game.human:game.turn),'сдача');return
  case 'draw':if(confirm('Завершить партию вничью по соглашению?')&&tick())finish('Ничья по соглашению','1/2-1/2');return

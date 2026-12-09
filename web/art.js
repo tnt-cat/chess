@@ -1,4 +1,8 @@
 const paths={
+ more:'M5 12h.1m6.9 0h.1m6.9 0h.1',
+ menu:'M4 7h16M4 12h16M4 17h16',
+ close:'M6 6l12 12M18 6 6 18',
+ back:'M20 12H4m6 6-6-6 6-6',
  home:'M3 10h4V4h4v6h3V4h4v6h3l-3 4v5H6v-5z M4 21h16',
  core:'M6 2c0 10 12 10 12 20M18 2c0 10-12 10-12 20M7 5h10M7 19h10M10 9h4M10 15h4',
  lab:'M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
@@ -34,4 +38,8 @@ const shapes={
 function piece(t,c){
  const dark=c==='b'
  return '<svg aria-hidden="true" class="man '+(dark?'black':'white')+'" viewBox="0 0 56 56" fill="'+(dark?'#29292c':'#fffdf4')+'" stroke="#161619" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round">'+shapes[t]+'<path d="M14 42h28l3 4v4H11v-4z"/><path class="line" d="M15 43h26"/><path d="M12 48h32" stroke="'+(dark?'#131315':'#d4cfc3')+'" stroke-width="2"/></svg>'
+}
+
+function illustration(k){
+ return '<svg class="illustration" aria-hidden="true" viewBox="0 0 36 36"><rect class="icon-back" x="3" y="6" width="27" height="27" rx="7"/><rect class="icon-front" x="5" y="3" width="27" height="27" rx="7"/><path d="'+paths[k]+'" transform="translate(8.4 6.4) scale(.84)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }

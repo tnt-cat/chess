@@ -29,7 +29,7 @@
 - `tests/` (кроме своей папки `tests/ui/`) и `.github/workflows/`;
 - `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/api/`;
 - будущие технические папки: `training/`, `arena/`, `database/`, `configs/`;
-- `AGENTS.md`, `docs/PROJECT_BRIEF_v0.3.md` и этот файл (их меняет только владелец).
+- `AGENTS.md`, `docs/PROJECT_BRIEF_v0.4.md` и этот файл (их меняет только владелец).
 
 В смешанном файле `web/app.js` не меняй: первую строку `ChessCore.start(()=>{`, работу с правилами (`Chess`, `.move`, `.moves`,
 проверки конца партии), запросы `fetch('/api/...')`, вызов `Analysis.analyse`, формат данных в `localStorage`
@@ -51,7 +51,7 @@
 
 ## 4. Требования к интерфейсу из брифа
 
-Подробности — в [`docs/PROJECT_BRIEF_v0.3.md`](../PROJECT_BRIEF_v0.3.md). Главное для тебя:
+Подробности — в [`docs/PROJECT_BRIEF_v0.4.md`](../PROJECT_BRIEF_v0.4.md). Главное для тебя:
 
 **Доска и игра (§2.1).** Адаптивная доска, мышь и касание, подсветка легальных ходов, выбор фигуры
 при превращении пешки, таймер, просмотр истории и переход к любому полуходу, импорт/экспорт PGN и FEN.

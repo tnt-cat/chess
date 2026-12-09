@@ -20,6 +20,13 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   await page.waitForSelector('[data-a="choose-local"]')
   await page.screenshot({path:path.join(shots,'chess-home.png'),fullPage:true})
 
+  // The data layer works in the page (data files load under the CSP).
+  const data=await page.evaluate(async()=>{
+   const p=await Data.nextPuzzle(),t=await Data.titles(),b=await Data.bots()
+   return [p.demo,p.moves.length>1,t.brackets[0].name,b.bots.length>0,Data.playerStats().demo]
+  })
+  assert.deepEqual(data,[true,true,'Apex',true,false])
+
   // Local game: drag and click moves, reload keeps the game, fool's mate ends it.
   await click('choose-local');await click('start')
   await sq('f2').dragTo(sq('f3'))

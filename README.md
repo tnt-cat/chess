@@ -6,6 +6,7 @@
 Рабочее название — **Chess** (раньше VixChess; название может смениться).
 Полное описание идеи: [`docs/PROJECT_BRIEF_v0.4.md`](docs/PROJECT_BRIEF_v0.4.md).
 Где проект сейчас и что дальше: [`docs/STATUS.md`](docs/STATUS.md).
+Карта сайта — все разделы и что в них можно делать: [`docs/product/SITEMAP.md`](docs/product/SITEMAP.md).
 
 ## Что уже работает
 

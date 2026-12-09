@@ -50,12 +50,13 @@ Claude постепенно вынесет эту логику из `app.js` в 
 
 ### Зона технической части (Claude)
 - `crates/` — Rust: `chess-core` (правила), `chess-wasm` (ядро для браузера), `engine` (движок), `server` (сервер)
-- `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `chess_core.wasm` (собирается, в git не хранится)
+- `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `data.js` (все данные для экранов), `chess_core.wasm` (собирается, в git не хранится)
+- `web/data/` — справочники (темы, титулы, сетки), `web/demo/` — демо-данные для макетов
 - `scripts/` — сборка и запуск; `.devcontainer/` — запуск в GitHub Codespaces
 - `tests/` (кроме `tests/ui/`), `.github/workflows/` — тесты и CI
 - `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`
 - будущие папки: `training/`, `arena/`, `database/`, `configs/`
-- `docs/api/` — описание API для интерфейса
+- `docs/api/` — описание API и форматов данных для интерфейса; `docs/product/SITEMAP.md` — карта сайта (скелет приложения)
 
 ### Общие файлы
 - `AGENTS.md`, `docs/PROJECT_BRIEF_v0.4.md`, `docs/agents/CHATGPT_FRONTEND.md` — меняет только владелец

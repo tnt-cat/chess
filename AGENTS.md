@@ -50,7 +50,7 @@ Claude постепенно вынесет эту логику из `app.js` в 
 ### Зона технической части (Claude)
 - `crates/` — Rust: `chess-core` (правила), `chess-wasm` (ядро для браузера), `engine` (движок), `server` (сервер)
 - `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `chess_core.wasm` (собирается, в git не хранится)
-- `scripts/` — сборка и запуск
+- `scripts/` — сборка и запуск; `.devcontainer/` — запуск в GitHub Codespaces
 - `tests/` (кроме `tests/ui/`), `.github/workflows/` — тесты и CI
 - `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`
 - будущие папки: `training/`, `arena/`, `database/`, `configs/`

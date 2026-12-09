@@ -1,0 +1,10 @@
+{
+  "name": "Chess",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends stockfish && scripts/build.sh",
+  "postAttachCommand": "scripts/run.sh",
+  "forwardPorts": [3210],
+  "portsAttributes": {
+    "3210": { "label": "Chess", "onAutoForward": "openBrowser" }
+  }
+}

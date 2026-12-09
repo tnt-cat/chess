@@ -85,22 +85,57 @@ const Data=(()=>{
   return s
  }
 
- // --- Puzzles (demo puzzles today; Lichess puzzles later) ---
- const START_RATING=800,K=32
+ // --- Puzzles (Lichess puzzle set in data/puzzles, CC0; demo puzzles if the set is missing) ---
+ const START_RATING=800,K=32,RECENT=200
  function puzzleProgress(){
   const p=local('puzzles',null)||{rating:START_RATING,solved:0,failed:0,history:[]}
   return {demo:false,...p,summary:{rating:p.rating,solved:p.solved,failed:p.failed}}
  }
+ async function puzzleIndex(){
+  try{return await file('data/puzzles/index.json')}catch{return null}
+ }
+ // About the puzzle set: size, source, licence, number of puzzles per theme.
+ async function puzzleSet(){
+  const index=await puzzleIndex()
+  if(!index){const d=await file('demo/puzzles.json');const themes={};for(const p of d.puzzles)for(const t of p.themes)themes[t]=(themes[t]||0)+1
+   return {demo:true,count:d.puzzles.length,source:'demo',license:null,themes}}
+  return {demo:false,count:index.count,source:index.source,license:index.license,version:index.version,themes:index.themes}
+ }
+ // Puzzles near `rating`: the rating file of that rating first, then its neighbours.
+ async function candidates(rating,theme,skip){
+  const index=await puzzleIndex()
+  if(!index){
+   const d=await file('demo/puzzles.json')
+   return {demo:true,list:d.puzzles.filter(p=>!theme||p.themes.includes(theme))}
+  }
+  const order=[...index.buckets].sort((a,b)=>Math.abs((a.min+a.max)/2-rating)-Math.abs((b.min+b.max)/2-rating))
+  let list=[]
+  for(const b of order){
+   if(!/^r\d{4}\.json$/.test(b.file))continue
+   const d=await file('data/puzzles/'+b.file)
+   list=list.concat(d.puzzles.filter(p=>(!theme||p.themes.includes(theme))&&!skip.has(p.id)))
+   if(list.length>=30)break
+  }
+  return {demo:false,list}
+ }
  async function nextPuzzle({theme}={}){
-  const d=await file('demo/puzzles.json'),progress=puzzleProgress()
-  const done=new Set(progress.history.slice(-50).map(h=>h.id))
-  let list=d.puzzles.filter(p=>!theme||p.themes.includes(theme))
+  const progress=puzzleProgress()
+  const done=new Set(progress.history.slice(-RECENT).map(h=>h.id))
+  let {demo,list}=await candidates(progress.rating,theme,done)
+  if(!list.length)({demo,list}=await candidates(progress.rating,theme,new Set()))
   if(!list.length)return null
-  const fresh=list.filter(p=>!done.has(p.id))
-  if(fresh.length)list=fresh
-  list.sort((a,b)=>Math.abs(a.rating-progress.rating)-Math.abs(b.rating-progress.rating))
-  const p=list[0]
-  return {demo:d.demo,...p,color:new Core.Chess(p.fen).turn()==='w'?'b':'w',total:(p.moves.length/2)|0}
+  list.sort((a,b)=>Math.abs(a.rating-progress.rating)-Math.abs(b.rating-progress.rating)||(a.id<b.id?-1:1))
+  // Some variety: one of the closest few.
+  const p=list[Math.floor(Math.random()*Math.min(list.length,demo?1:12))]
+  return {demo,...structuredClone(p),source:p.source||(demo?'demo':'lichess'),
+   url:demo?null:'https://lichess.org/training/'+encodeURIComponent(p.id),
+   color:new Core.Chess(p.fen).turn()==='w'?'b':'w',total:(p.moves.length/2)|0}
+ }
+ // Solved and failed puzzles per theme, from this browser's history.
+ function puzzleThemes(){
+  const stats={}
+  for(const h of puzzleProgress().history)for(const t of h.themes||[]){const s=stats[t]??={solved:0,failed:0};s[h.solved?'solved':'failed']++}
+  return {demo:false,themes:stats}
  }
  // Checks the player's move at `step` (1, 3, 5…). Any mating move counts on the last step.
  function checkPuzzleMove(puzzle,step,uci){
@@ -122,7 +157,7 @@ const Data=(()=>{
   const before=p.rating,expected=1/(1+10**((puzzle.rating-before)/400))
   p.rating=Math.max(100,Math.round(before+K*((solved?1:0)-expected)))
   p[solved?'solved':'failed']++
-  p.history.push({id:puzzle.id,solved:!!solved,date:new Date().toISOString(),before,after:p.rating})
+  p.history.push({id:puzzle.id,solved:!!solved,date:new Date().toISOString(),before,after:p.rating,puzzleRating:puzzle.rating,themes:(puzzle.themes||[]).slice(0,12)})
   if(p.history.length>500)p.history=p.history.slice(-500)
   store('puzzles',p)
   return {demo:false,solved:!!solved,rating:{before,after:p.rating}}
@@ -135,7 +170,7 @@ const Data=(()=>{
  async function generations(){const d=await evolution();return {demo:d.demo,generations:d.generations}}
  async function tournament(id){const d=await evolution();const t=d.tournaments.find(x=>x.id===id);return t?{demo:d.demo,...t}:null}
 
- return {levels,themes,titles,playerStats,puzzleProgress,nextPuzzle,checkPuzzleMove,submitPuzzle,bots,bot,generations,tournament,
+ return {levels,themes,titles,playerStats,puzzleProgress,puzzleSet,puzzleThemes,nextPuzzle,checkPuzzleMove,submitPuzzle,bots,bot,generations,tournament,
   _setLoader(f){loader=f;for(const k in files)delete files[k]}}
 })()
 if(typeof module!=='undefined')module.exports=Data

@@ -103,14 +103,27 @@ function match(){
  (reviewing?btn('go-'+game.moves.length,'К последнему ходу','option'):game.result?btn('result',game.score,'option'):btn('draw','Ничья','option')+btn('resign','Сдаться','option'))+
  btn('new','Новая партия','option')+btn('home','Меню','option')+'</div>'
 }
+// Screens from screens.js (trainer, learning, Evolution Core, Sandbox): shown once per visit.
+const navOf={puzzles:'puzzles',learn:'learn',core:'core',sandbox:'lab'}
+let shownScreen=null
+const screenContext={piece,icon,go:(name,opts)=>{screen=name;shownScreen=name;Screens.show(name,$('#lobby'),screenContext,opts);render()},
+ playBot:bot=>{dialog.close();mode='bot';labBot=bot;screen='setup';shownScreen=null;Screens.leave();render()}}
+let labBot=null
 function render(){
  document.querySelector('.profile').innerHTML=face()+escapeText(me.name)
- document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':'playmenu')))
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':navOf[screen]||'playmenu')))
  document.body.classList.toggle('noMotion',!prefs.speed)
  const playing=screen==='play'&&!!game
+ if(playing&&shownScreen){shownScreen=null;Screens.leave()}
  $('#lobby').hidden=playing
  $('main').hidden=!playing
  if(!playing){
+  if(Screens.has(screen)){
+   if(shownScreen!==screen){shownScreen=screen;Screens.show(screen,$('#lobby'),screenContext)}
+   schedule()
+   return
+  }
+  if(shownScreen){shownScreen=null;Screens.leave()}
   $('#lobby').innerHTML=screen==='setup'?'<div class="config">'+btn('home','‹  В меню')+setup()+'</div>':menu()
   schedule()
   return
@@ -365,8 +378,8 @@ document.addEventListener('click',async e=>{
  case 'home':screen='menu';break
  case 'playmenu':screen='menu';break
  case 'friends':return modal('Игра с другом','<p>Сетевые приглашения появятся позже. Можно будет выбрать друга, отправить ссылку или поделиться кодом.</p>'+btn('local','Сыграть на одном устройстве','primary'))
- case 'learn':return modal('Обучение','<p>Уроки пока в разработке. Уже можно разобрать свои ходы и переиграть позицию.</p>'+btn('analysis','К разбору','primary'))
- case 'puzzles':return modal('Задачи','<p>Раздел задач пока в разработке.</p>')
+ case 'learn':dialog.close();screen='learn';break
+ case 'puzzles':dialog.close();screen='puzzles';break
  case 'analysis':dialog.close();if(game&&(game.result||game.imported)){screen='play';showResult=false;reviewOpen=true;break}return modal('Анализ','<p>Открой завершённую партию или загрузи запись для разбора.</p>'+btn('archive','Из истории','option')+btn('io','PGN / FEN','option'))
  case 'edit':return editProfile()
  case 'saveProfile':me.name=$('#nickname').value.trim()||'Игрок';me.country=$('#country').value.trim();me.avatar=$('#avatar').value;save('player',me);render();return profile()

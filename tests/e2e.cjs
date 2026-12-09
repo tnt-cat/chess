@@ -25,7 +25,32 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
    const p=await Data.nextPuzzle(),t=await Data.titles(),b=await Data.bots()
    return [p.demo,p.moves.length>1,t.brackets[0].name,b.bots.length>0,Data.playerStats().demo]
   })
-  assert.deepEqual(data,[true,true,'Apex',true,false])
+  assert.deepEqual(data,[false,true,'Apex',true,false])
+
+  // Trainer: solve a Lichess puzzle by clicking, then give up on the next one.
+  await page.click('nav [data-a="puzzles"]')
+  await page.waitForFunction(()=>Screens._puzzle().state==='move')
+  for(let i=0;i<8;i++){
+   const s=await page.evaluate(()=>Screens._puzzle())
+   if(s.state!=='move')break
+   const m=s.puzzle.moves[s.step]
+   await page.click('.miniboard [data-sq="'+m.slice(0,2)+'"]')
+   await page.click('.miniboard [data-sq="'+m.slice(2,4)+'"]')
+   if(m[4])await page.click('[data-x="promote-'+m[4]+'"]')
+   await page.waitForFunction(()=>['move','done'].includes(Screens._puzzle().state))
+  }
+  assert.equal(await page.textContent('.puzzle-message'),'Решено!')
+  assert.match(await page.textContent('.puzzle-rating'),/800 → 816/)
+  await page.screenshot({path:path.join(shots,'chess-puzzle.png')})
+  await page.click('[data-x="next"]')
+  await page.waitForFunction(()=>Screens._puzzle().state==='move')
+  await page.click('[data-x="giveup"]')
+  assert.match(await page.textContent('.puzzle-rating'),/816 → 800/)
+  await page.click('nav [data-a="learn"]')
+  await page.click('[data-x="solve-fork"]')
+  await page.waitForFunction(()=>Screens._puzzle().state==='move'&&Screens._puzzle().puzzle.themes.includes('fork'))
+  await page.click('nav [data-a="home"]')
+  await page.waitForSelector('[data-a="choose-local"]')
 
   // Local game: drag and click moves, reload keeps the game, fool's mate ends it.
   await click('choose-local');await click('start')

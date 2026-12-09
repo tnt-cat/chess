@@ -49,10 +49,13 @@ test('Any mating move counts on the last step',()=>{
  assert(!Data.checkPuzzleMove(p,1,'b1b7').correct)
 })
 
-test('Next puzzle follows the rating and skips solved ones',async()=>{
+test('Next puzzle comes from the Lichess set, follows the rating and skips solved ones',async()=>{
  memory()
  const first=await Data.nextPuzzle()
- assert.equal(first.demo,true);assert.equal(first.color,'w');assert(first.total>=1)
+ assert.equal(first.demo,false);assert.equal(first.source,'lichess');assert(['w','b'].includes(first.color));assert(first.total>=1)
+ assert(Math.abs(first.rating-800)<=250,'close to the start rating: '+first.rating)
+ assert.equal(first.url,'https://lichess.org/training/'+first.id)
+ play(first.fen,first.moves)
  const r=Data.submitPuzzle(first,true)
  assert(r.rating.after>r.rating.before)
  const second=await Data.nextPuzzle()
@@ -63,7 +66,34 @@ test('Next puzzle follows the rating and skips solved ones',async()=>{
  assert.equal(progress.solved,1);assert.equal(progress.failed,1);assert.equal(progress.history.length,2)
  assert.equal((await Data.nextPuzzle({theme:'smotheredMate'})).themes.includes('smotheredMate'),true)
  assert.equal(await Data.nextPuzzle({theme:'no-such-theme'}),null)
+ const stats=Data.puzzleThemes().themes
+ for(const t of first.themes)assert(stats[t].solved>=1)
+ const set=await Data.puzzleSet()
+ assert.equal(set.demo,false);assert(set.count>3000);assert.equal(set.license,'CC0 1.0');assert(set.themes.fork>100)
  delete globalThis.localStorage
+})
+
+test('Without the Lichess set the trainer falls back to demo puzzles',async()=>{
+ memory()
+ Data._setLoader(async p=>{if(p.startsWith('data/puzzles/'))throw Error('missing');return read(p)})
+ const p=await Data.nextPuzzle()
+ assert.equal(p.demo,true);assert.equal(p.source,'demo')
+ assert.equal((await Data.puzzleSet()).demo,true)
+ Data._setLoader(async p=>read(p))
+ delete globalThis.localStorage
+})
+
+test('Every puzzle in the Lichess set is legal for our core',()=>{
+ const index=read('data/puzzles/index.json');let count=0
+ for(const b of index.buckets){
+  assert.match(b.file,/^r\d{4}\.json$/)
+  for(const p of read('data/puzzles/'+b.file).puzzles){
+   assert(p.rating>=b.min&&p.rating<=b.max,p.id)
+   assert(p.moves.length>=2&&p.moves.length%2===0,p.id)
+   play(p.fen,p.moves);count++
+  }
+ }
+ assert.equal(count,index.count)
 })
 
 test('Player statistics from saved games',()=>{

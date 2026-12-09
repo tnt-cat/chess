@@ -1,0 +1,40 @@
+/* Plain first layout of the screens in screens.js (Claude). ChatGPT restyles it (FRONTEND_TASKS.md). */
+.screen h1{margin:0 0 4px}
+.screen h2{margin:24px 0 10px}
+.screen-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:12px;margin-bottom:16px}
+.screen-head .stats{display:flex;flex-wrap:wrap;gap:14px;color:var(--dim);margin-left:auto}
+.demo-mark{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;padding:2px 8px;border-radius:6px;background:#e4d34e;color:#222}
+.miniboard{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border-radius:9px;overflow:hidden;box-shadow:0 8px 30px #0003;user-select:none;width:100%}
+.miniboard.empty{background:var(--card)}
+.miniboard .sq{aspect-ratio:1}
+.puzzle-layout{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px;align-items:start}
+.puzzle-side{padding:18px}
+.puzzle-side label{display:block;margin-bottom:10px}
+.puzzle-side select{display:block;width:100%;margin-top:6px;padding:8px;border-radius:9px;background:var(--card);border:1px solid var(--line)}
+.puzzle-message{font-size:18px;font-weight:600;min-height:2.4em}
+.puzzle-info,.source{color:var(--dim);font-size:14px}
+.puzzle-info a{color:var(--mint)}
+.theme-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin:12px 0}
+.theme-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.theme-card small{display:block;color:var(--dim);margin:4px 0}
+.theme-card p{margin:8px 0}
+.lab-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.lab-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.lab-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;min-width:0}
+.lab-card h3{margin:0 0 6px}
+.lab-card small{color:var(--dim)}
+.lab-table{width:100%;border-collapse:collapse;font-size:14px}
+.lab-table th,.lab-table td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+.lab-table .num{text-align:right}
+.bracket-col{margin-bottom:18px}
+.match{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
+.match .win{font-weight:700;color:var(--mint)}
+.match small{color:var(--dim)}
+.progress{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin:8px 0}
+.progress>span{display:block;height:100%;background:var(--mint)}
+.title-chip{display:inline-block;font-size:12px;padding:2px 7px;margin:2px;border-radius:6px;border:1px solid var(--line)}
+.title-chip.p1{border-color:#d4af37}.title-chip.p2{border-color:#c0c0c0}.title-chip.p3{border-color:#cd7f32}
+.genes{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 14px;font-size:14px}
+.genes input{width:80px}
+.replay{max-width:420px}
+@media(max-width:780px){.puzzle-layout{grid-template-columns:1fr}}

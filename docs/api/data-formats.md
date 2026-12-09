@@ -53,24 +53,33 @@
 Категория времени: (`initial` + 40 × `inc`) < 3 мин — `bullet`, < 10 — `blitz`, ≤ 30 — `rapid`, больше — `classical`,
 без часов — `none`.
 
-## Задачи (сейчас демо, потом база Lichess)
+## Задачи (настоящие: база Lichess, CC0)
+
+Набор — `web/data/puzzles/` (5886 задач рейтинга 400–2999, выбраны `scripts/puzzles/select.py` из базы Lichess
+и проверены нашим ядром `scripts/puzzles/check.cjs`; обновляется ручным запуском workflow «Puzzles»).
+Если набора нет — функции работают на демо-задачах (`demo: true`).
+
+`await Data.puzzleSet()` → `{demo, count, source, license, version, themes:{код: число задач}}`.
 
 `await Data.nextPuzzle({theme?})` → задача или `null` (нет задач с такой темой):
 ```text
 { demo, id, fen, moves:[UCI], rating, themes:[код], source:'demo'|'lichess',
+  url,             // страница задачи на Lichess (null у демо)
   color:'w'|'b',   // за кого играет игрок
   total }          // сколько ходов должен сделать игрок
 ```
 `moves[0]` — ход соперника, с которого задача начинается (показать его анимацией), затем по очереди:
 ход игрока, ответ соперника, ход игрока… Номер шага игрока — нечётный индекс в `moves` (1, 3, 5…).
-Выбирается задача ближе всего к рейтингу игрока, недавно решённые пропускаются.
+Выбирается одна из ближайших к рейтингу игрока, последние 200 сыгранных пропускаются.
+
+`Data.puzzleThemes()` → `{demo:false, themes:{код:{solved, failed}}}` — успехи игрока по темам (для «Над чем поработать»).
 
 `Data.checkPuzzleMove(puzzle, step, uci)` (синхронно) → `{correct, expected, done, reply}`:
 `reply` — ответ соперника (UCI) после верного хода, `null` на последнем шаге; `done` — задача закончена.
 На последнем шаге засчитывается любой ход, который ставит мат.
 
 `Data.submitPuzzle(puzzle, solved)` → `{demo:false, solved, rating:{before, after}}` — сохраняет результат.
-`Data.puzzleProgress()` → `{demo:false, rating, solved, failed, history:[{id, solved, date, before, after}], summary}`.
+`Data.puzzleProgress()` → `{demo:false, rating, solved, failed, history:[{id, solved, date, before, after, puzzleRating, themes}], summary}`.
 Рейтинг задач — эксперимент: простой Elo (старт 800, K = 32); позже Glicko-2 (бриф §2.2).
 
 ## Evolution Core (демо до этапов 5–7)

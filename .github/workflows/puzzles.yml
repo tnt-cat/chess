@@ -1,0 +1,43 @@
+name: Puzzles
+# Manual run: downloads the Lichess puzzle database (CC0), picks a small balanced set
+# (scripts/puzzles/select.py), checks every puzzle with our core (scripts/puzzles/check.cjs)
+# and pushes the result to the branch data/puzzles. Claude reviews it and moves it to main.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: puzzles
+  cancel-in-progress: false
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Download the Lichess puzzle database
+        run: |
+          curl --fail --location --retry 5 --retry-delay 10 --max-time 900 \
+            --output "$RUNNER_TEMP/puzzles.csv.zst" https://database.lichess.org/lichess_db_puzzle.csv.zst
+          ls -l "$RUNNER_TEMP/puzzles.csv.zst"
+      - name: Pick puzzles
+        run: |
+          sum=$(sha256sum "$RUNNER_TEMP/puzzles.csv.zst" | cut -d' ' -f1)
+          zstd -dc "$RUNNER_TEMP/puzzles.csv.zst" | python3 -I scripts/puzzles/select.py --out web/data/puzzles --sha256 "$sum"
+      - name: Build the core and check every puzzle
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --locked -p chess-wasm --target wasm32-unknown-unknown
+          install -m 644 target/wasm32-unknown-unknown/release/chess_wasm.wasm web/core/chess_core.wasm
+          node scripts/puzzles/check.cjs web/data/puzzles
+          du -sh web/data/puzzles
+      - name: Push to data/puzzles
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B data/puzzles
+          git add web/data/puzzles
+          git commit -m "Add the Lichess puzzle set (CC0), picked and checked by scripts/puzzles"
+          git push --force origin data/puzzles

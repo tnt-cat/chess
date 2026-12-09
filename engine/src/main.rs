@@ -61,6 +61,7 @@ fn main() {
         match fields.as_slice() {
             ["uci"] => println!("id name Chess Rust 0.1\nid author Chess\nuciok"),
             ["isready"] => println!("readyok"),
+            ["legal"] => println!("legal {}", game.board.moves().iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")),
             ["ucinewgame"] => { finish(&mut job, true); game = Game::default(); }
             ["position", args @ ..] => {
                 finish(&mut job, true);

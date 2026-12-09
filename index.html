@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chess</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="layout.css"></head>
+<body><header><div class="bar"><strong id="brand"></strong><button data-a="menu" id="hamburger" aria-label="Меню" aria-expanded="false">☰</button><nav>
+<button data-a="home">Главная</button><button data-a="playmenu">Играть</button><button data-a="puzzles">Задачи</button><button data-a="learn">Обучение</button><button data-a="analysis">Анализ</button><button data-a="archive">История партий</button>
+<small>Лаборатория</small><button data-a="core">Evolution Core</button><button data-a="lab">Sandbox</button>
+<button data-a="settings">Настройки</button></nav><button data-a="profile" class="profile"></button></div></header>
+<section id="lobby"></section>
+<main hidden><section id="play"><div class="player" id="top"></div><div class="stage"><div id="board" aria-label="Шахматная доска"></div><div id="celebration" aria-live="assertive"></div></div><div class="player" id="bottom"></div><div id="ribbon"></div></section><aside><div class="card"><div id="panel"></div></div><div id="tools"></div></aside></main>
+<dialog><form method="dialog"><button aria-label="Закрыть">×</button></form><article></article></dialog>
+<script src="bridge.js"></script><script src="vendor/dist/cjs/chess.js"></script><script src="art.js"></script><script src="profile.js"></script><script src="effects.js"></script><script src="engine/stockfish.js"></script><script src="app.js"></script></body></html>

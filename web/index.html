@@ -1,10 +1,58 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chess</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="layout.css"></head>
-<body><header><div class="bar"><strong id="brand"></strong><button data-a="menu" id="hamburger" aria-label="Меню" aria-expanded="false">☰</button><nav>
-<button data-a="home">Главная</button><button data-a="playmenu">Играть</button><button data-a="puzzles">Задачи</button><button data-a="learn">Обучение</button><button data-a="analysis">Анализ</button><button data-a="archive">История партий</button>
-<small>Лаборатория</small><button data-a="core">Evolution Core</button><button data-a="lab">Sandbox</button>
-<button data-a="settings">Настройки</button></nav><button data-a="profile" class="profile"></button></div></header>
-<section id="lobby"></section>
-<main hidden><section id="play"><div class="player" id="top"></div><div class="stage"><div id="board" aria-label="Шахматная доска"></div><div id="celebration" aria-live="assertive"></div></div><div class="player" id="bottom"></div><div id="ribbon"></div></section><aside><div class="card"><div id="panel"></div></div><div id="tools"></div></aside></main>
-<dialog><form method="dialog"><button aria-label="Закрыть">×</button></form><article></article></dialog>
-<script src="core/chess-core.js"></script><script src="core/analysis.js"></script><script src="core/data.js"></script><script src="art.js"></script><script src="profile.js"></script><script src="effects.js"></script><script src="app.js"></script></body></html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Chess</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="layout.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="bar">
+      <button id="brand" data-a="home" aria-label="Chess — главная">Chess</button>
+      <button id="hamburger" data-a="menu" aria-label="Меню" aria-controls="site-nav" aria-expanded="false"></button>
+      <nav id="site-nav" aria-label="Разделы Chess">
+        <button data-a="home">Главная</button>
+        <button data-a="playmenu">Играть</button>
+        <button data-a="puzzles">Задачи</button>
+        <button data-a="learn">Обучение</button>
+        <button data-a="analysis">Анализ</button>
+        <button data-a="archive">История партий</button>
+        <small>Лаборатория</small>
+        <button data-a="core">Evolution Core</button>
+        <button data-a="lab">Sandbox</button>
+        <button data-a="settings">Настройки</button>
+      </nav>
+      <button data-a="profile" class="profile" aria-label="Мой профиль"></button>
+    </div>
+  </header>
+  <section id="lobby"></section>
+  <main hidden>
+    <section id="play" aria-label="Игровая доска">
+      <div class="player" id="top"></div>
+      <div class="stage">
+        <div id="board" aria-label="Шахматная доска"></div>
+        <div id="celebration" aria-live="assertive"></div>
+      </div>
+      <div class="player" id="bottom"></div>
+      <div id="ribbon"></div>
+    </section>
+    <aside aria-label="Управление партией">
+      <div class="card"><div id="panel"></div></div>
+      <div id="tools"></div>
+    </aside>
+  </main>
+  <dialog aria-labelledby="dialog-title">
+    <form method="dialog"><button aria-label="Закрыть"></button></form>
+    <article></article>
+  </dialog>
+  <script src="core/chess-core.js"></script>
+  <script src="core/analysis.js"></script>
+  <script src="core/data.js"></script>
+  <script src="art.js"></script>
+  <script src="profile.js"></script>
+  <script src="effects.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

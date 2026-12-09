@@ -1,4 +1,7 @@
 const paths={
+ menu:'M4 7h16M4 12h16M4 17h16',
+ close:'M6 6l12 12M18 6 6 18',
+ back:'M20 12H4m6 6-6-6 6-6',
  home:'M3 10h4V4h4v6h3V4h4v6h3l-3 4v5H6v-5z M4 21h16',
  core:'M6 2c0 10 12 10 12 20M18 2c0 10-12 10-12 20M7 5h10M7 19h10M10 9h4M10 15h4',
  lab:'M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',

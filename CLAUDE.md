@@ -46,8 +46,12 @@ PR от ChatGPT. Интерфейс не переделывает: задачи 
 
 ## Проект должен работать и быть безопасным
 Это главное правило владельца.
-- Перед коммитом: `cargo test --release --workspace`, `scripts/build.sh`, `node --test tests/*.test.cjs`,
-  браузерный тест `tests/e2e.cjs` при изменениях, затрагивающих сайт. Не писать «работает», если не проверено.
+- Перед коммитом: `cargo test --release --workspace`, `cargo test --release -p chess-wasm --features lab`,
+  `scripts/build.sh`, `node --test tests/*.test.cjs`, браузерный тест `tests/e2e.cjs` при изменениях, затрагивающих
+  сайт — в обоих режимах: с сервером и без него (`scripts/build-site.sh`, `tests/static-server.cjs`,
+  `CHESS_STATIC=1`, см. начало `tests/e2e.cjs`). Не писать «работает», если не проверено.
+- Сайт в интернете — Cloudflare, без сервера (решение владельца 2026-12-09, `docs/DEPLOY.md`): всё, что умеет сервер,
+  должно работать и в браузере через `Backend.request`; новые серверные пути — и в `crates/chess-wasm/src/local.rs`.
 - Правила шахмат — только в `crates/chess-core`. Никаких второй реализации правил.
 - Любой внешний ввод (FEN, PGN, ходы, JSON) — с ограничением размера и проверкой ядром; ядро не паникует на мусоре.
 - Сервер отдаёт только `web/`; Host и Origin проверяются; строгий CSP без inline-скриптов; лимиты времени и нагрузки.

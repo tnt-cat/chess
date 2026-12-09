@@ -12,6 +12,9 @@
 //! The logic is plain Rust and tested natively; only the small `ffi` module
 //! below is specific to WebAssembly.
 
+#[cfg(feature = "lab")]
+mod local;
+
 use chess_core::game::Game;
 use chess_core::pgn;
 use chess_core::position::Position;
@@ -28,10 +31,14 @@ pub fn handle(request: &str) -> String {
 }
 
 fn dispatch(request: &str) -> Result<String, Error> {
+    let (command, body) = request.split_once('\n').unwrap_or((request, ""));
+    #[cfg(feature = "lab")]
+    if let Some(answer) = local::dispatch(command, body) {
+        return answer;
+    }
     if request.len() > MAX_REQUEST_BYTES {
         return Err(Error::new("request is too long"));
     }
-    let (command, body) = request.split_once('\n').unwrap_or((request, ""));
     match command {
         "position" => {
             let (start, moves) = body.split_once('\n').unwrap_or((body, ""));

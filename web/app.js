@@ -41,7 +41,7 @@ function draw(){
 function setup(){
  const choices=(label,values)=>'<h3>'+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
  return '<h2>Новая партия</h2><div class="row">'+opt('mode-bot',icon('bot')+'С ботом',mode==='bot')+opt('mode-local',icon('people')+'Вдвоём',mode==='local')+'</div>'+
- (mode==='bot'&&labBot?'<div class="info">'+avatar(true)+'<div><b>'+escapeText(labBot.name)+'</b><small>Бот лаборатории (Evolution Core / Sandbox)</small></div></div>'+btn('unbot','Выбрать обычный уровень','option'):mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · серверный соперник</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
+ (mode==='bot'&&labBot?'<div class="info">'+avatar(true)+'<div><b>'+escapeText(labBot.name)+'</b><small>Бот лаборатории (Evolution Core / Sandbox)</small></div></div>'+btn('unbot','Выбрать обычный уровень','option'):mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · наш движок</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
  '<p>У каждого игрока свой запас времени. Секунды после хода не добавляются.</p>'+
  choices('Пуля',[1,2])+choices('Блиц',[3,5])+choices('Рапид',[10,15,30])+
  '<div class="row extra">'+opt('time-0','Без времени',time===0)+opt('custom','Своё время',time===-1)+'</div>'+
@@ -198,7 +198,7 @@ let botJob=null,analysisJob=null,partial=null,analysisError='',reviewOpen=false,
 let botError=''
 async function ready(){
  if(location.protocol==='file:')return false
- try{return (await fetch('/api/ready',{signal:AbortSignal.timeout(4000)})).ok}catch{return false}
+ try{return (await Backend.request('/api/ready',{signal:AbortSignal.timeout(15000)})).ok}catch{return false}
 }
 // The bot answers in milliseconds; a short human-like pause reads better (can be turned off).
 function thinkTime(){
@@ -222,7 +222,7 @@ async function schedule(){
  const timer=setTimeout(()=>job.controller.abort(),12000),started=performance.now()
  try{
   const moves=full().history({verbose:true}).map(m=>m.from+m.to+(m.promotion||''))
-  const response=await fetch('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:game.start||ChessCore.DEFAULT_POSITION,moves,...(game.labBot?{bot:game.labBot.id}:{level:game.level||1})}),signal:job.controller.signal})
+  const response=await Backend.request('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:game.start||ChessCore.DEFAULT_POSITION,moves,...(game.labBot?{bot:game.labBot.id}:{level:game.level||1})}),signal:job.controller.signal})
   if(!response.ok)throw Error('engine')
   const data=await response.json()
   clearTimeout(timer)
@@ -236,7 +236,7 @@ async function schedule(){
   if(reviewing!==null&&!game.result){cursor=reviewing;rebuild();render()}
  }catch{
   if(botJob!==job)return
-  botError='Нет ответа от сервера Chess. Проверь подключение и повтори ход.'
+  botError='Нет ответа от движка Chess. Повтори ход.'
   botJob=null;render()
  }finally{clearTimeout(timer)}
 }
@@ -254,11 +254,11 @@ function analysisPanel(){
  box.replaceChildren()
  if(original)box.innerHTML=btn('restore','Вернуться к разбору','option')
  if(!game.result&&!game.imported)return
- if(!reviewOpen){box.innerHTML+=btn('review','Разбор партии · Stockfish','primary');return}
+ if(!reviewOpen){box.innerHTML+=btn('review','Разбор партии','primary');return}
  const report=partial||game.report
  let html='<h2>Разбор партии</h2>'
  if(analysisJob)html+='<p>Анализ позиций · '+(partial?.rows.length||0)+' / '+(game.moves.length+1)+'</p>'+btn('cancel','Остановить','option')
- else if(!report)html+='<p>Разбор выполнит Stockfish на сервере Chess. Ходы партии отправляются только на этот сервер.</p>'+btn('analyse','Начать разбор','primary')
+ else if(!report)html+=(Backend.current()==='local'?'<p>Разбор выполнит наш движок прямо в этом браузере (без сервера он слабее Stockfish). Партия никуда не отправляется.</p>':'<p>Разбор выполнит Stockfish на сервере Chess. Ходы партии отправляются только на этот сервер.</p>')+btn('analyse','Начать разбор','primary')
  if(report){
   const rows=report.rows,p=rows[cursor],prev=rows[cursor-1]
   html+='<small>'+report.version+' · '+report.nodes+' узлов на позицию · оценка за белых</small>'

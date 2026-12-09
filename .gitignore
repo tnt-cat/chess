@@ -2,6 +2,9 @@
 /target/
 # Built from crates/chess-wasm by scripts/build.sh
 /web/core/chess_core.wasm
+/web/core/chess_lab.wasm
+# Built site for static hosting (scripts/build-site.sh)
+/dist/
 node_modules/
 .env
 .env.*

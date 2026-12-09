@@ -74,6 +74,12 @@ pub struct SkillPlan {
 
 /// Loads every puzzle from web/data/puzzles (index.json + rating files). Missing set → empty.
 pub fn load_puzzles(dir: &Path) -> Vec<Puzzle> {
+    read_puzzles(|name| std::fs::read_to_string(dir.join(name)).ok())
+}
+
+/// The same from any source of files by name (the browser passes fetched texts).
+/// Only plain rating file names listed in index.json are asked for.
+pub fn read_puzzles(read: impl Fn(&str) -> Option<String>) -> Vec<Puzzle> {
     #[derive(Deserialize)]
     struct Bucket {
         file: String,
@@ -86,7 +92,7 @@ pub fn load_puzzles(dir: &Path) -> Vec<Puzzle> {
     struct File {
         puzzles: Vec<Puzzle>,
     }
-    let Ok(text) = std::fs::read_to_string(dir.join("index.json")) else { return Vec::new() };
+    let Some(text) = read("index.json") else { return Vec::new() };
     let Ok(index) = serde_json::from_str::<Index>(&text) else { return Vec::new() };
     let mut all = Vec::new();
     for b in index.buckets {
@@ -94,7 +100,7 @@ pub fn load_puzzles(dir: &Path) -> Vec<Puzzle> {
         if !(b.file.len() == 10 && b.file.starts_with('r') && b.file.ends_with(".json") && b.file[1..5].chars().all(|c| c.is_ascii_digit())) {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(dir.join(&b.file)) {
+        if let Some(text) = read(&b.file) {
             if let Ok(f) = serde_json::from_str::<File>(&text) {
                 all.extend(f.puzzles.into_iter().filter(|p| p.moves.len() >= 2 && p.moves.len() % 2 == 0 && p.moves.len() <= 12));
             }

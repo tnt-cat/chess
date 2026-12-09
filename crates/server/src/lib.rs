@@ -338,3 +338,17 @@ async fn analyse(State(state): State<Arc<AppState>>, Json(request): Json<Analyse
     }))
     .into_response()
 }
+
+#[cfg(test)]
+mod static_site_tests {
+    /// The static copy of the site (Cloudflare, scripts/site/_headers) sends the same policy.
+    #[test]
+    fn static_hosting_headers_match_the_server() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/site/_headers")).unwrap();
+        let csp = text.lines().find_map(|l| l.trim().strip_prefix("Content-Security-Policy: ")).unwrap();
+        assert_eq!(csp, super::CSP);
+        for header in ["X-Content-Type-Options: nosniff", "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "Cross-Origin-Opener-Policy: same-origin"] {
+            assert!(text.lines().any(|l| l.trim() == header), "{header}");
+        }
+    }
+}

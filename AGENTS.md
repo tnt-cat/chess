@@ -54,10 +54,15 @@ Claude постепенно вынесет эту логику из `app.js` в 
 ### Зона технической части (Claude)
 - `crates/` — Rust: `chess-core` (правила), `chess-wasm` (ядро для браузера), `engine` (движок), `evolution`
   (Evolution Core и Sandbox: гены, турниры, арены, Elo, титулы, поколения), `server` (сервер)
-- `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `data.js` (все данные для экранов), `chess_core.wasm` (собирается, в git не хранится)
+- `web/core/` — ядро в браузере: `chess-core.js`, `analysis.js`, `data.js` (все данные для экранов),
+  `backend.js` (куда идут запросы `/api/...`: сервер или браузер), `lab-worker.js` (сервер внутри браузера),
+  `chess_core.wasm` и `chess_lab.wasm` (собираются, в git не хранятся). **Запросы к `/api/...` из интерфейса —
+  только через `Backend.request`**, не через `fetch`: иначе на Cloudflare (без сервера) они не заработают
 - `web/data/` — справочники (темы, титулы, сетки), `web/demo/` — демо-данные для макетов
 - `web/data/puzzles/` — задачи Lichess (CC0), выбираются и проверяются `scripts/puzzles/` в GitHub Actions
-- `scripts/` — сборка и запуск; `.devcontainer/` — запуск в GitHub Codespaces
+- `scripts/` — сборка и запуск; `scripts/build-site.sh` и `scripts/site/` — сайт для Cloudflare
+  (`docs/DEPLOY.md`); `.devcontainer/` — запуск в GitHub Codespaces
+- ветка `site` — только собранный сайт, её пишет CI; руками не трогать
 - `var/` — данные работающего сервера (поколения, боты, Sandbox), в git не попадает
 - `tests/` (кроме `tests/ui/`), `.github/workflows/` — тесты и CI
 - `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`

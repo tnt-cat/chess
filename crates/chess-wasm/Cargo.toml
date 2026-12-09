@@ -1,6 +1,6 @@
 [package]
 name = "chess-wasm"
-description = "WebAssembly build of chess-core for the browser. No dependencies besides chess-core."
+description = "WebAssembly build of chess-core for the browser; with the `lab` feature also our engine and Evolution Core (the server API inside the browser)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 chess-core = { path = "../chess-core" }
+chess-engine = { path = "../engine", optional = true }
+chess-evolution = { path = "../evolution", optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+
+[features]
+# chess_lab.wasm: bot moves, game review with our engine, Evolution Core and Sandbox in the browser.
+lab = ["dep:chess-engine", "dep:chess-evolution", "dep:serde", "dep:serde_json"]

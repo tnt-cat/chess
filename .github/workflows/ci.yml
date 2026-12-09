@@ -24,6 +24,8 @@ jobs:
           sudo apt-get install -y -q stockfish
       - name: Rust tests (rules, engine, server)
         run: cargo test --release --locked --workspace
+      - name: Rust tests of the browser lab build (server API inside the browser)
+        run: cargo test --release --locked -p chess-wasm --features lab
       - name: Deep perft
         run: cargo test --release --locked -p chess-core -- --ignored
       - name: Build site
@@ -41,3 +43,41 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl --retry 10 --retry-connrefused --fail --silent http://127.0.0.1:3210/api/ready
           node tests/e2e.cjs
+      - name: Browser test of the static site (no server, as on Cloudflare)
+        run: |
+          scripts/build-site.sh
+          node tests/static-server.cjs dist/site/public 3211 &
+          static=$!
+          trap 'kill "$static" || true' EXIT
+          curl --retry 10 --retry-connrefused --fail --silent --output /dev/null http://127.0.0.1:3211/
+          CHESS_URL=http://127.0.0.1:3211 CHESS_STATIC=1 node tests/e2e.cjs
+
+  # After all checks pass on main: the built static site goes to the branch "site",
+  # which Cloudflare publishes (docs/DEPLOY.md). Only built files, one commit, replaced each time.
+  site:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: site
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build the static site
+        run: |
+          rustup target add wasm32-unknown-unknown
+          scripts/build-site.sh
+      - name: Publish to the branch site
+        run: |
+          cd dist/site
+          git init -q -b site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site built from ${GITHUB_SHA}"
+          git remote add origin "$(git -C "$GITHUB_WORKSPACE" remote get-url origin)"
+          auth=$(git -C "$GITHUB_WORKSPACE" config --get "http.https://github.com/.extraheader")
+          git -c "http.https://github.com/.extraheader=$auth" push --force origin site

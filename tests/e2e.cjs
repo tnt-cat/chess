@@ -1,9 +1,13 @@
 // End-to-end check in a real browser against a running server:
 //   target/release/chess-server &   then   node tests/e2e.cjs
+// or against the static site without our server (everything runs in the browser):
+//   scripts/build-site.sh; node tests/static-server.cjs dist/site/public 3211 &
+//   CHESS_URL=http://127.0.0.1:3211 CHESS_STATIC=1 node tests/e2e.cjs
 // Fails on any page error or console error, including CSP violations.
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os')
 const base=process.env.CHESS_URL||'http://127.0.0.1:3210'
 const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
+const local=!!process.env.CHESS_STATIC
 
 ;(async()=>{
  const browser=await chromium.launch()
@@ -14,10 +18,20 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   page.on('console',m=>{if(m.type()==='error')errors.push('console: '+m.text())})
   page.setDefaultTimeout(20000)
   page.on('dialog',d=>d.accept()) // "replace the current game?" confirmations
+  // Polls an async check in the page (waitForFunction does not wait for promises).
+  const until=async(check,timeout)=>{
+   const end=Date.now()+timeout
+   for(;;){
+    if(await page.evaluate(check))return
+    if(Date.now()>end)throw new Error('timeout: '+check)
+    await page.waitForTimeout(500)
+   }
+  }
   const click=a=>page.locator('[data-a="'+a+'"]:visible').first().click(),sq=s=>page.locator('[data-s="'+s+'"]')
 
   await page.goto(base+'/')
   await page.waitForSelector('[data-a="choose-local"]')
+  assert.equal(await page.evaluate(()=>Backend.mode()),local?'local':'server')
   await page.screenshot({path:path.join(shots,'chess-home.png'),fullPage:true})
 
   // The data layer works in the page (data files load under the CSP).
@@ -52,12 +66,13 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('[data-a="choose-local"]')
 
-  // Evolution Core: a tiny generation (4 bots, 500 nodes) runs to the end on the server.
+  // Evolution Core: a tiny generation (4 bots, 500 nodes) runs to the end on the server
+  // (static site: in this browser, saved in IndexedDB).
   await page.click('nav [data-a="core"]')
   await page.waitForSelector('.core #labSize')
   await page.fill('#labSize','4');await page.fill('#labNodes','500')
   await page.click('[data-x="start"]')
-  await page.waitForFunction(async()=>{const l=await Data.lab();return !l.running&&l.generations.at(-1)?.status==='finished'},null,{timeout:120000,polling:1000})
+  await until(async()=>{const l=await Data.lab();return !l.demo&&!l.running&&l.generations.at(-1)?.status==='finished'},180000)
   await page.click('[data-x="refresh"]')
   await page.waitForSelector('.core .match')
   await page.click('[data-x="tab-bots"]')
@@ -70,7 +85,7 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   assert.equal(await page.isChecked('#sbTraining'),false)
   await page.fill('#sbGames','2');await page.fill('#sbNodes','500')
   await page.click('[data-x="match"]')
-  await page.waitForFunction(async()=>{const s=await Data.sandbox();return s.jobs[0]?.status==='finished'},null,{timeout:60000,polling:500})
+  await until(async()=>{const s=await Data.sandbox();return s.jobs[0]?.status==='finished'},120000)
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('[data-a="choose-local"]')
 
@@ -109,7 +124,7 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   await click('resign')
   await page.waitForFunction(()=>/Новичок/.test(document.querySelector('#celebration').innerText))
 
-  // Review an imported game with Stockfish on the server.
+  // Review an imported game with Stockfish on the server (static site: our engine in the browser).
   await click('home');await click('io')
   await page.fill('textarea','1. f3 e5 2. g4 Qh4# 0-1')
   await click('import');await click('review');await click('analyse')
@@ -117,10 +132,20 @@ const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
   assert.equal(await page.locator('#analysis .error').count(),0,await page.innerText('#analysis'))
   await page.locator('.plot button').nth(3).click()
   const review=await page.innerText('#analysis')
-  assert.match(review,/Qh4#/);assert.match(review,/Stockfish/);assert.match(review,/Зевок/)
+  assert.match(review,/Qh4#/);assert.match(review,local?/Chess Engine/:/Stockfish/);assert.match(review,/Зевок/)
   await page.screenshot({path:path.join(shots,'chess-review.png'),fullPage:true})
   await click('retry');await click('restore')
   assert.equal(await page.locator('.plot button').count(),5)
+
+  // Static site: the lab survives a reload (IndexedDB) and a lab bot plays from the browser.
+  if(local){
+   await page.reload()
+   await page.waitForSelector('[data-a="choose-local"]')
+   const kept=await page.evaluate(async()=>{const l=await Data.lab();return [l.demo,l.generations.length,l.generations[0].status]})
+   assert.deepEqual(kept,[false,1,'finished'])
+   const reply=await page.evaluate(async()=>{const r=await Backend.request('/api/move',{method:'POST',body:JSON.stringify({moves:['e2e4'],bot:'genesis-000'})});return [r.status,(await r.json()).move?.length]})
+   assert.deepEqual(reply,[200,4])
+  }
 
   // Phone layout: no horizontal scrolling.
   await page.setViewportSize({width:375,height:812})

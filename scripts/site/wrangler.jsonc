@@ -1,0 +1,10 @@
+// Cloudflare Workers: a site made only of files (no server code).
+// The folder "public" is built by scripts/build-site.sh; the branch "site" holds the result.
+{
+  "name": "chess",
+  "compatibility_date": "2025-06-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "none"
+  }
+}

@@ -110,6 +110,10 @@ name = "chess-wasm"
 version = "0.1.0"
 dependencies = [
  "chess-core",
+ "chess-engine",
+ "chess-evolution",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

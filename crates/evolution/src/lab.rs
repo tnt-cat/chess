@@ -7,16 +7,16 @@
 //! 3. skill arenas for every bot (arenas.rs), then internal Elo and titles;
 //! 4. Recovery for every eliminated bot: a new version, a match against its original and a Swiss event.
 //!
-//! State is written atomically (temporary file + rename) to `dir`: bots.json, G<n>.json,
-//! sandbox.json. Unfinished matches are replayed from the start after a restart; finished
+//! State is written to a store (store.rs: a folder on the server, memory + IndexedDB in the
+//! browser): bots.json, G<n>.json, sandbox.json. Unfinished matches are replayed from the start after a restart; finished
 //! ones are never replayed or counted twice. A run continues only when the owner presses
 //! "continue" (no automatic CPU use after a restart).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,32 +25,23 @@ use chess_engine::eval::Evaluator;
 
 use crate::arenas::{self, Mode, Puzzle, SkillPlan};
 use crate::bracket::{self, Next, Played};
+use crate::clock;
 use crate::elo;
 use crate::genes::{Genes, GROUPS};
 use crate::names::{clean_name, slug, NAMES};
 use crate::openings;
 use crate::play::{play_game, solve_puzzle, GameRecord};
 use crate::rng::Rng;
+use crate::store::{DirStore, Store};
 use crate::titles::{self, Award, SkillScore};
 
 pub const GENESIS: &str = "genesis-000";
-const SAVE_EVERY: Duration = Duration::from_secs(2);
+const SAVE_EVERY_MS: u64 = 2_000;
 const MAX_SANDBOX_JOBS: usize = 100;
 const MAX_SANDBOX_GAMES: usize = 3000;
 
 pub fn now_iso() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    clock::iso(clock::now_ms())
 }
 
 // ---------------------------------------------------------------- data
@@ -265,15 +256,21 @@ struct State {
 // ---------------------------------------------------------------- the lab
 
 pub struct Lab {
-    dir: PathBuf,
+    store: Arc<dyn Store>,
     puzzles: Vec<Puzzle>,
     threads: usize,
+    /// No threads: work runs only inside `tick` calls, a few units at a time (the browser).
+    inline: bool,
+    /// Units `tick` may still run before it yields.
+    budget: AtomicUsize,
+    /// The last run stopped because the budget ran out (not a pause).
+    yielded: AtomicBool,
     state: Mutex<State>,
     stop: AtomicBool,
     running: AtomicBool,
     sandbox_stop: AtomicBool,
     sandbox_running: AtomicBool,
-    last_save: Mutex<Instant>,
+    last_save: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -289,22 +286,22 @@ fn err<T>(text: impl Into<String>) -> Result<T, LabError> {
     Err(LabError(text.into()))
 }
 
-fn write_atomic(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value)?)?;
-    std::fs::rename(tmp, path)
-}
 
 impl Lab {
     /// Opens (or creates) the lab in `dir`, with puzzles from `puzzles_dir` for the arenas.
     pub fn open(dir: &Path, puzzles_dir: &Path, threads: usize) -> std::io::Result<Arc<Lab>> {
-        std::fs::create_dir_all(dir)?;
+        let store = Arc::new(DirStore::new(dir)?);
+        Lab::open_with(store, arenas::load_puzzles(puzzles_dir), threads)
+    }
+
+    /// Opens the lab on any store. `threads == 0`: no threads, work runs in `tick` (browser).
+    pub fn open_with(store: Arc<dyn Store>, puzzles: Vec<Puzzle>, threads: usize) -> std::io::Result<Arc<Lab>> {
         let mut state = State::default();
-        if let Ok(text) = std::fs::read_to_string(dir.join("bots.json")) {
+        if let Some(text) = store.read("bots.json") {
             state.bots = serde_json::from_str(&text).map_err(std::io::Error::other)?;
         }
         for n in 1.. {
-            let Ok(text) = std::fs::read_to_string(dir.join(format!("G{n}.json"))) else { break };
+            let Some(text) = store.read(&format!("G{n}.json")) else { break };
             let mut g: Generation = serde_json::from_str(&text).map_err(std::io::Error::other)?;
             if g.status == "running" {
                 g.status = "paused".into();
@@ -312,7 +309,7 @@ impl Lab {
             }
             state.generations.push(g);
         }
-        if let Ok(text) = std::fs::read_to_string(dir.join("sandbox.json")) {
+        if let Some(text) = store.read("sandbox.json") {
             state.sandbox = serde_json::from_str(&text).map_err(std::io::Error::other)?;
             for job in &mut state.sandbox.jobs {
                 if job.status == "running" {
@@ -334,15 +331,18 @@ impl Lab {
             created_at: now_iso(),
         });
         let lab = Arc::new(Lab {
-            dir: dir.to_path_buf(),
-            puzzles: arenas::load_puzzles(puzzles_dir),
+            store,
+            puzzles,
             threads: threads.clamp(1, 16),
+            inline: threads == 0,
+            budget: AtomicUsize::new(usize::MAX),
+            yielded: AtomicBool::new(false),
             state: Mutex::new(state),
             stop: AtomicBool::new(false),
             running: AtomicBool::new(false),
             sandbox_stop: AtomicBool::new(false),
             sandbox_running: AtomicBool::new(false),
-            last_save: Mutex::new(Instant::now()),
+            last_save: AtomicU64::new(clock::now_ms()),
         });
         lab.save_all(&lab.lock());
         if lab.lock().sandbox.jobs.iter().any(|j| j.status == "queued") {
@@ -355,29 +355,35 @@ impl Lab {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save_all(&self, s: &State) {
-        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
-        for g in &s.generations {
-            let _ = write_atomic(&self.dir.join(format!("G{}.json", g.number)), g);
+    fn put(&self, name: &str, value: &impl Serialize) {
+        if let Ok(text) = serde_json::to_string(value) {
+            self.store.write(name, &text);
         }
-        let _ = write_atomic(&self.dir.join("sandbox.json"), &s.sandbox);
+    }
+
+    fn save_all(&self, s: &State) {
+        self.put("bots.json", &s.bots);
+        for g in &s.generations {
+            self.put(&format!("G{}.json", g.number), g);
+        }
+        self.put("sandbox.json", &s.sandbox);
     }
 
     fn save_generation(&self, s: &State, force: bool) {
-        let mut last = self.last_save.lock().unwrap_or_else(|e| e.into_inner());
-        if !force && last.elapsed() < SAVE_EVERY {
+        let now = clock::now_ms();
+        if !force && now.saturating_sub(self.last_save.load(Ordering::SeqCst)) < SAVE_EVERY_MS {
             return;
         }
-        *last = Instant::now();
-        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
+        self.last_save.store(now, Ordering::SeqCst);
+        self.put("bots.json", &s.bots);
         if let Some(g) = s.generations.last() {
-            let _ = write_atomic(&self.dir.join(format!("G{}.json", g.number)), g);
+            self.put(&format!("G{}.json", g.number), g);
         }
     }
 
     fn save_sandbox(&self, s: &State) {
-        let _ = write_atomic(&self.dir.join("bots.json"), &s.bots);
-        let _ = write_atomic(&self.dir.join("sandbox.json"), &s.sandbox);
+        self.put("bots.json", &s.bots);
+        self.put("sandbox.json", &s.sandbox);
     }
 
     pub fn puzzle_count(&self) -> usize {
@@ -413,6 +419,9 @@ impl Lab {
         self.save_generation(&self.lock(), true);
         self.stop.store(false, Ordering::SeqCst);
         self.running.store(true, Ordering::SeqCst);
+        if self.inline {
+            return Ok(id);
+        }
         let lab = self.clone();
         std::thread::Builder::new()
             .name("evolution".into())
@@ -431,6 +440,37 @@ impl Lab {
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn sandbox_is_running(&self) -> bool {
+        self.sandbox_running.load(Ordering::SeqCst)
+    }
+
+    /// Inline mode (browser): runs up to `units` units of work (a match, an arena task or game,
+    /// a Sandbox pair) of the generation, or else of the Sandbox queue. True while work remains.
+    pub fn tick(self: &Arc<Self>, units: usize) -> bool {
+        if !self.inline {
+            return self.is_running() || self.sandbox_is_running();
+        }
+        self.budget.store(units.max(1), Ordering::SeqCst);
+        self.yielded.store(false, Ordering::SeqCst);
+        if self.is_running() {
+            self.run();
+            if !self.yielded.load(Ordering::SeqCst) {
+                self.running.store(false, Ordering::SeqCst);
+            }
+        } else if self.sandbox_is_running() {
+            self.run_sandbox();
+            if !self.yielded.load(Ordering::SeqCst) {
+                self.sandbox_running.store(false, Ordering::SeqCst);
+            }
+        }
+        self.is_running() || self.sandbox_is_running()
+    }
+
+    /// Stopped by a pause or by the end of a tick's budget.
+    fn halted(&self, stop: &AtomicBool) -> bool {
+        stop.load(Ordering::SeqCst) || self.yielded.load(Ordering::SeqCst)
     }
 
     /// Waits until the generation thread stops (tests).
@@ -471,7 +511,7 @@ impl Lab {
 
     fn compose(&self, s: &mut State, settings: Settings) -> Generation {
         let number = s.generations.len() as u32 + 1;
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ u64::from(number);
+        let seed = clock::now_ms().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(number);
         let mut rng = Rng::new(seed);
         let mut roles = BTreeMap::new();
         let mut participants: Vec<String> = Vec::new();
@@ -629,6 +669,22 @@ impl Lab {
 
     /// Runs `units` on worker threads; `record` gets each finished one. Returns false if stopped.
     fn parallel<T: Sync, R: Send>(&self, units: &[T], stop: &AtomicBool, work: impl Fn(&T) -> Option<R> + Sync, record: impl Fn(&T, R) + Sync) -> bool {
+        if self.inline {
+            for unit in units {
+                if stop.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if self.budget.load(Ordering::SeqCst) == 0 {
+                    self.yielded.store(true, Ordering::SeqCst);
+                    return false;
+                }
+                self.budget.fetch_sub(1, Ordering::SeqCst);
+                if let Some(result) = work(unit) {
+                    record(unit, result);
+                }
+            }
+            return !stop.load(Ordering::SeqCst);
+        }
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..self.threads.min(units.len()).max(1) {
@@ -649,6 +705,9 @@ impl Lab {
 
     fn run(self: &Arc<Self>) {
         loop {
+            if self.yielded.load(Ordering::SeqCst) {
+                return;
+            }
             if self.stop.load(Ordering::SeqCst) {
                 let mut s = self.lock();
                 if let Some(g) = s.generations.last_mut() {
@@ -997,7 +1056,7 @@ impl Lab {
         }
         // 3. Swiss event of the new versions, round by round.
         loop {
-            if self.stop.load(Ordering::SeqCst) {
+            if self.halted(&self.stop) {
                 return;
             }
             let planned = {
@@ -1162,6 +1221,9 @@ impl Lab {
             return;
         }
         self.sandbox_stop.store(false, Ordering::SeqCst);
+        if self.inline {
+            return;
+        }
         let lab = self.clone();
         let spawned = std::thread::Builder::new().name("sandbox".into()).spawn(move || {
             lab.run_sandbox();
@@ -1176,14 +1238,18 @@ impl Lab {
         loop {
             let job = {
                 let mut s = self.lock();
-                let Some(job) = s.sandbox.jobs.iter_mut().find(|j| j.status == "queued") else { return };
+                // A job cut short by the end of a tick continues; otherwise the oldest queued one.
+                let running = s.sandbox.jobs.iter().position(|j| j.status == "running");
+                let queued = s.sandbox.jobs.iter().position(|j| j.status == "queued");
+                let Some(index) = running.or(queued) else { return };
                 if self.sandbox_stop.load(Ordering::SeqCst) {
-                    for j in s.sandbox.jobs.iter_mut().filter(|j| j.status == "queued") {
+                    for j in s.sandbox.jobs.iter_mut().filter(|j| j.status == "queued" || j.status == "running") {
                         j.status = "stopped".into();
                     }
                     self.save_sandbox(&s);
                     return;
                 }
+                let job = &mut s.sandbox.jobs[index];
                 job.status = "running".into();
                 let job = job.clone();
                 self.save_sandbox(&s);
@@ -1193,7 +1259,9 @@ impl Lab {
             let mut pairs = Vec::new();
             for i in 0..job.bots.len() {
                 for k in i + 1..job.bots.len() {
-                    pairs.push((job.bots[i].clone(), job.bots[k].clone()));
+                    if !job.pairs.iter().any(|p| p.a == job.bots[i] && p.b == job.bots[k]) {
+                        pairs.push((job.bots[i].clone(), job.bots[k].clone()));
+                    }
                 }
             }
             let settings = Settings { nodes: job.nodes, ..Settings::default() };
@@ -1243,6 +1311,9 @@ impl Lab {
                     self.save_sandbox(&s);
                 },
             );
+            if self.yielded.load(Ordering::SeqCst) {
+                return;
+            }
             let mut s = self.lock();
             if let Some(j) = s.sandbox.jobs.iter_mut().find(|j| j.id == job.id) {
                 j.status = if finished { "finished".into() } else { "stopped".into() };
@@ -1532,6 +1603,7 @@ fn generation_summary(g: &Generation) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("chess-lab-test-{name}-{}", std::process::id()));
@@ -1545,6 +1617,66 @@ mod tests {
 
     fn puzzles_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/data/puzzles")
+    }
+
+    /// The browser way: memory store, no threads, work only inside small ticks; reopened
+    /// from the saved files in the middle, as after closing the page.
+    #[test]
+    fn inline_ticks_run_a_generation_and_a_sandbox_job() {
+        use crate::store::MemoryStore;
+        let puzzles = arenas::load_puzzles(&puzzles_dir());
+        let store = Arc::new(MemoryStore::default());
+        let lab = Lab::open_with(store.clone(), puzzles.clone(), 0).unwrap();
+        assert_eq!(lab.start(Some(Settings { size: 4, ..tiny() })).unwrap(), "G1");
+        assert!(lab.is_running());
+        let mut ticks = 0;
+        while ticks < 12 && lab.tick(1) {
+            ticks += 1;
+        }
+        assert!(lab.is_running(), "one unit per tick: not done after 12 ticks");
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        files.extend(store.take_changed());
+        // "Close the page": reopen from what was saved; the generation waits paused.
+        drop(lab);
+        let store = Arc::new(MemoryStore::new(files));
+        let lab = Lab::open_with(store.clone(), puzzles, 0).unwrap();
+        assert_eq!(lab.generation("G1").unwrap()["summary"]["status"], "paused");
+        assert_eq!(lab.start(None).unwrap(), "G1");
+        while lab.tick(3) {
+            ticks += 1;
+            assert!(ticks < 2000, "a tiny generation ends");
+        }
+        let g1 = lab.generation("G1").unwrap();
+        assert_eq!(g1["summary"]["status"], "finished", "{}", g1["log"]);
+        let saved: BTreeMap<String, String> = store.take_changed().into_iter().collect();
+        let saved_g1: Value = serde_json::from_str(&saved["G1.json"]).unwrap();
+        assert_eq!(saved_g1["status"], "finished", "the end is saved");
+        let t = lab.tournament("T-G1").unwrap();
+        for m in t["matches"].as_array().unwrap() {
+            assert_eq!(m["status"], "finished");
+        }
+        assert_eq!(t["losses"].as_object().unwrap().values().filter(|v| v.as_u64() == Some(3)).count(), 3);
+        assert_eq!(g1["recovery"].as_array().unwrap().len(), 3);
+        // Pause between ticks.
+        lab.start(Some(Settings { size: 4, ..tiny() })).unwrap();
+        lab.tick(1);
+        lab.pause();
+        assert!(!lab.tick(1));
+        assert_eq!(lab.generation("G2").unwrap()["summary"]["status"], "paused");
+        // Sandbox: a round robin of three bots, pair by pair.
+        let a = lab.create_sandbox_bot(GENESIS, "Один", None).unwrap();
+        let b = lab.create_sandbox_bot(GENESIS, "Два", None).unwrap();
+        lab.add_job("tournament", &[a, b, GENESIS.into()], 2, 400).unwrap();
+        assert!(lab.sandbox_is_running());
+        let mut steps = 0;
+        while lab.tick(1) {
+            steps += 1;
+        }
+        assert_eq!(steps, 2, "three pairs, one per tick (the last tick ends the job)");
+        let sb = lab.sandbox();
+        assert_eq!(sb["jobs"][0]["status"], "finished");
+        assert_eq!(sb["jobs"][0]["pairs"].as_array().unwrap().len(), 3);
+        assert!(store.take_changed().iter().any(|(n, _)| n == "sandbox.json"));
     }
 
     #[test]

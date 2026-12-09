@@ -1,12 +1,20 @@
-// Game review with Stockfish running on the Chess server.
-// Technical part (Claude). Interface entry point: Analysis.analyse, see docs/api/chess-core.md.
-// Scores are from White's point of view. The game is sent only to this site's server.
+// Game review: Stockfish on the Chess server, or our own engine in this browser when the site
+// runs without the server (core/backend.js). Technical part (Claude). Interface entry point:
+// Analysis.analyse, see docs/api/chess-core.md. Scores are from White's point of view.
+// The game is sent only to this site's server, or stays in the browser.
 const Analysis=(()=>{
  'use strict'
  const Chess=()=>typeof ChessCore!=='undefined'?ChessCore.Chess:require('./chess-core.js').Chess
 
- // Expected score for White, 0..1, from win/draw/loss per mille.
- function expected(row){return row?.wdl?(row.wdl[0]+row.wdl[1]/2)/1000:null}
+ // Expected score for White, 0..1: from win/draw/loss per mille (Stockfish), otherwise from the
+ // score with the usual logistic curve (our engine reports no win/draw/loss).
+ function expected(row){
+  if(!row)return null
+  if(row.wdl)return (row.wdl[0]+row.wdl[1]/2)/1000
+  if(row.mate!=null)return row.mate>0?1:0
+  if(row.cp!=null)return 1/(1+Math.exp(-0.00368208*row.cp))
+  return null
+ }
 
  // Classifies the move `played` (UCI) made by `turn` between two analysed positions.
  // Thresholds in expected-score points: 5 inaccuracy, 12 mistake, 25 blunder.
@@ -20,9 +28,10 @@ const Analysis=(()=>{
  }
 
  async function request(start,moves,signal){
-  const response=await fetch('/api/analyse',{method:'POST',headers:{'Content-Type':'application/json'},
+  const send=typeof Backend!=='undefined'?Backend.request:fetch
+  const response=await send('/api/analyse',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({start,moves}),signal,credentials:'same-origin'})
-  if(response.status===503)throw new Error('Анализатор Stockfish на сервере не установлен или занят.')
+  if(response.status===503)throw new Error('Анализатор на сервере не установлен или занят.')
   if(!response.ok)throw new Error('Сервер не смог проанализировать позицию ('+response.status+').')
   return response.json()
  }

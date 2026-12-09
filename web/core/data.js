@@ -163,17 +163,19 @@ const Data=(()=>{
   return {demo:false,solved:!!solved,rating:{before,after:p.rating}}
  }
 
- // --- Evolution Core and Sandbox (server lab: /api/lab, /api/sandbox; demo data without the server) ---
+ // --- Evolution Core and Sandbox (/api/lab, /api/sandbox: on the server or in this browser,
+ // see core/backend.js; the demo only when neither works, e.g. the page opened as a file) ---
  async function api(path,body){
   const options=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}
   let response
-  try{response=await fetch(path,options)}catch{throw Error('Нет связи с сервером Chess')}
+  const send=typeof Backend!=='undefined'?Backend.request:fetch
+  try{response=await send(path,options)}catch{throw Error('Нет связи с сервером Chess')}
   const data=await response.json().catch(()=>({}))
   if(!response.ok)throw Error(data.error||('Ошибка сервера '+response.status))
   return data
  }
  const evolution=()=>file('demo/evolution.json')
- // The lab answers only through the Rust server; on a static copy of the site the demo is shown.
+ // Demo data only when the lab cannot run at all.
  async function lab(){
   try{return await api('/api/lab')}catch{const d=await evolution();return {demo:true,running:false,generations:d.generations,sandbox:null,unavailable:true}}
  }

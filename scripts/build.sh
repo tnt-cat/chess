@@ -11,5 +11,9 @@ fi
 
 cargo build --release --locked -p chess-wasm --target wasm32-unknown-unknown
 install -m 644 target/wasm32-unknown-unknown/release/chess_wasm.wasm web/core/chess_core.wasm
+# The same crate with our engine and Evolution Core: the server API inside the browser,
+# for hosting without our server. Separate target folder: different features, no rebuild ping-pong.
+cargo build --release --locked -p chess-wasm --features lab --target wasm32-unknown-unknown --target-dir target/lab
+install -m 644 target/lab/wasm32-unknown-unknown/release/chess_wasm.wasm web/core/chess_lab.wasm
 cargo build --release --locked -p chess-server -p chess-engine
-echo "Built: web/core/chess_core.wasm, target/release/chess-server, target/release/chess-engine"
+echo "Built: web/core/chess_core.wasm, web/core/chess_lab.wasm, target/release/chess-server, target/release/chess-engine"

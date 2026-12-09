@@ -1,4 +1,7 @@
-engine/target/
+# Rust build output
+/target/
+# Built from crates/chess-wasm by scripts/build.sh
+/web/core/chess_core.wasm
 node_modules/
 .env
 .env.*

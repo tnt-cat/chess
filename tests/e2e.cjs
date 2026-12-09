@@ -1,0 +1,73 @@
+// End-to-end check in a real browser against a running server:
+//   target/release/chess-server &   then   node tests/e2e.cjs
+// Fails on any page error or console error, including CSP violations.
+const {chromium}=require('playwright'),assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os')
+const base=process.env.CHESS_URL||'http://127.0.0.1:3210'
+const shots=process.env.CHESS_SCREENSHOTS||os.tmpdir()
+
+;(async()=>{
+ const browser=await chromium.launch()
+ try{
+  const page=await browser.newPage({viewport:{width:1366,height:768}})
+  const errors=[]
+  page.on('pageerror',e=>errors.push('pageerror: '+e.message))
+  page.on('console',m=>{if(m.type()==='error')errors.push('console: '+m.text())})
+  page.setDefaultTimeout(20000)
+  page.on('dialog',d=>d.accept()) // "replace the current game?" confirmations
+  const click=a=>page.locator('[data-a="'+a+'"]:visible').first().click(),sq=s=>page.locator('[data-s="'+s+'"]')
+
+  await page.goto(base+'/')
+  await page.waitForSelector('[data-a="choose-local"]')
+  await page.screenshot({path:path.join(shots,'chess-home.png'),fullPage:true})
+
+  // Local game: drag and click moves, reload keeps the game, fool's mate ends it.
+  await click('choose-local');await click('start')
+  await sq('f2').dragTo(sq('f3'))
+  await sq('e7').click();await sq('e5').click()
+  await page.reload()
+  await click('resume')
+  await sq('g2').click();await sq('g4').click();await sq('d8').click();await sq('h4').click()
+  assert.match(await page.innerText('#celebration'),/Мат!/)
+  assert.match(await page.innerText('#celebration'),/Чёрные победили/)
+  await click('dismiss')
+  assert.match(await page.innerText('#panel'),/Мат!/)
+
+  // History navigation and FEN export.
+  await page.locator('.track [data-a="go-2"]').click();await click('io');await click('fen')
+  assert.equal(await page.inputValue('textarea'),'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2')
+  await click('pgn')
+  assert.match(await page.inputValue('textarea'),/1\. f3 e5 2\. g4 Qh4# 0-1/)
+
+  // Import a FEN, promote to a knight: only kings and a knight are left, a draw.
+  await page.fill('textarea','7k/P7/8/8/8/8/8/4K3 w - - 0 1');await click('import')
+  await sq('a7').click();await sq('a8').click();await click('promote-n')
+  assert.match(await page.innerText('#panel'),/материал/)
+
+  // Game against the bot as Black: the bot (White) moves first.
+  await click('new');await click('mode-bot');await click('level-1');await click('side-b');await click('start')
+  await page.waitForSelector('.track [data-a="go-1"]')
+  const first=await page.innerText('.track [data-a="go-1"]')
+  assert.match(first,/^1\. \S+/,first)
+
+  // Review an imported game with Stockfish on the server.
+  await click('home');await click('io')
+  await page.fill('textarea','1. f3 e5 2. g4 Qh4# 0-1')
+  await click('import');await click('review');await click('analyse')
+  await page.waitForFunction(()=>document.querySelectorAll('.plot button').length===5||document.querySelector('#analysis .error'),null,{timeout:60000})
+  assert.equal(await page.locator('#analysis .error').count(),0,await page.innerText('#analysis'))
+  await page.locator('.plot button').nth(3).click()
+  const review=await page.innerText('#analysis')
+  assert.match(review,/Qh4#/);assert.match(review,/Stockfish/);assert.match(review,/Зевок/)
+  await page.screenshot({path:path.join(shots,'chess-review.png'),fullPage:true})
+  await click('retry');await click('restore')
+  assert.equal(await page.locator('.plot button').count(),5)
+
+  // Phone layout: no horizontal scrolling.
+  await page.setViewportSize({width:375,height:812})
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.screenshot({path:path.join(shots,'chess-mobile.png'),fullPage:true})
+
+  assert.deepEqual(errors,[])
+  console.log('Browser OK · screenshots in '+shots)
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

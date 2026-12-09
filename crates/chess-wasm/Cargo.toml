@@ -1,0 +1,13 @@
+[package]
+name = "chess-wasm"
+description = "WebAssembly build of chess-core for the browser. No dependencies besides chess-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chess-core = { path = "../chess-core" }

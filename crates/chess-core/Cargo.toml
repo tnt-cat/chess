@@ -1,0 +1,9 @@
+[package]
+name = "chess-core"
+description = "Chess rules: board, legal moves, FEN, SAN, PGN, game status. The single rules implementation of the project."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

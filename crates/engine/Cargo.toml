@@ -1,0 +1,17 @@
+[package]
+name = "chess-engine"
+description = "Chess Engine: evaluation, alpha-beta search and a UCI front end."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "chess-engine"
+path = "src/main.rs"
+
+[dependencies]
+chess-core = { path = "../chess-core" }

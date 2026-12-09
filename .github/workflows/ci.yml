@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Rust toolchain and Stockfish
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sudo apt-get update -q
+          sudo apt-get install -y -q stockfish
+      - name: Rust tests (rules, engine, server)
+        run: cargo test --release --locked --workspace
+      - name: Deep perft
+        run: cargo test --release --locked -p chess-core -- --ignored
+      - name: Build site
+        run: scripts/build.sh
+      - name: Browser core and interface unit tests
+        run: |
+          for file in web/*.js web/core/*.js; do node --check "$file"; done
+          node --test tests/*.test.cjs
+      - name: Browser test
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund playwright@1.56.1
+          npx --no-install playwright install --with-deps chromium
+          target/release/chess-server &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 10 --retry-connrefused --fail --silent http://127.0.0.1:3210/api/ready
+          node tests/e2e.cjs

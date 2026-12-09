@@ -1,0 +1,20 @@
+[package]
+name = "chess-server"
+description = "Chess web server: serves the interface, the bot and Stockfish analysis."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chess-core = { path = "../chess-core" }
+chess-engine = { path = "../engine" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "signal"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tower = { version = "0.5", default-features = false, features = ["util"] }
+http-body-util = "0.1"

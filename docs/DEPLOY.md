@@ -55,9 +55,9 @@
 (шаг «Deploy to Cloudflare» в `.github/workflows/ci.yml`, программа `wrangler` закреплённой версии).
 Владелец один раз кладёт в репозиторий два секрета: GitHub → репозиторий `chess` → **Settings** →
 **Secrets and variables** → **Actions** → **New repository secret**:
-- `CLOUDFLARE_API_TOKEN` — токен Cloudflare по шаблону **Edit Cloudflare Workers**, только свой аккаунт,
+- `CHESS_API_TOKEN` — токен Cloudflare по шаблону **Edit Cloudflare Workers**, только свой аккаунт,
   без IP-фильтра и без срока;
-- `CLOUDFLARE_ACCOUNT_ID` — номер аккаунта (Cloudflare → Workers & Pages, справа «Account ID»).
+- `CLOUDFLARE_ACCOUNT_ID` (необязательно, если у токена один аккаунт) — номер аккаунта (Cloudflare → Workers & Pages, справа «Account ID»).
 
 Токен виден только шагу выкладки (не сборке и не тестам), в логах GitHub скрыт звёздочками, в чат не присылать.
 Чтобы не было двух выкладок, в Cloudflare у Worker'а `chess` → Settings → Build можно отключить Git

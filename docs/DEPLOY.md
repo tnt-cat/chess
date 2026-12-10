@@ -49,6 +49,20 @@
 7. Адрес сайта будет вида `https://chess.<твоё-имя>.workers.dev` — он на странице Worker'а (Domains / Visit).
    Пришли его Claude: он проверит сайт в настоящем браузере.
 
+## Второй способ: выкладка из GitHub (токен в секретах)
+
+Если сборка внутри Cloudflare не идёт, сайт выкладывает сам CI — после зелёных проверок на `main`
+(шаг «Deploy to Cloudflare» в `.github/workflows/ci.yml`, программа `wrangler` закреплённой версии).
+Владелец один раз кладёт в репозиторий два секрета: GitHub → репозиторий `chess` → **Settings** →
+**Secrets and variables** → **Actions** → **New repository secret**:
+- `CLOUDFLARE_API_TOKEN` — токен Cloudflare по шаблону **Edit Cloudflare Workers**, только свой аккаунт,
+  без IP-фильтра и без срока;
+- `CLOUDFLARE_ACCOUNT_ID` — номер аккаунта (Cloudflare → Workers & Pages, справа «Account ID»).
+
+Токен виден только шагу выкладки (не сборке и не тестам), в логах GitHub скрыт звёздочками, в чат не присылать.
+Чтобы не было двух выкладок, в Cloudflare у Worker'а `chess` → Settings → Build можно отключить Git
+(Disconnect) — сайт тот же, просто его выкладывает GitHub. Логи выкладки Claude видит сам.
+
 ## Безопасность
 
 - На Cloudflare только файлы, никакого серверного кода, ключей и секретов. Партии и лаборатория посетителя

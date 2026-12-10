@@ -82,7 +82,7 @@ const local=!!process.env.CHESS_STATIC
   // History tabs: Hall of Fame, family tree, Time Machine (compare two bots), Alpha League, Evolution Control.
   await page.click('[data-x="tab-hall"]')
   await page.waitForSelector('text=Альфы поколений')
-  assert.match(await page.innerText('.core'),/Legends[\s\S]*Apex Sovereign/)
+  assert.doesNotMatch(await page.innerText('.core'),/протокол|бриф/,'no explanations on screens')
   await page.click('[data-x="tab-tree"]')
   await page.waitForSelector('.core .tree li')
   assert.match(await page.innerText('.core .tree'),/GENESIS-000/)
@@ -91,7 +91,7 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="compare"]')
   await page.waitForSelector('text=Личные встречи')
   await page.click('[data-x="tab-league"]')
-  await page.waitForSelector('text=Alpha League — Альфа против прежних Альф')
+  await page.waitForSelector('text=Проведённые лиги')
   await page.click('[data-x="tab-control"]')
   await page.waitForSelector('#ecCount')
   await page.click('[data-x="tab-bots"]')

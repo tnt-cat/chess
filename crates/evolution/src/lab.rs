@@ -28,7 +28,7 @@ use crate::bracket::{self, Next, Played};
 use crate::clock;
 use crate::elo;
 use crate::genes::{Genes, GROUPS};
-use crate::names::{clean_name, slug, NAMES};
+use crate::names::{base_word, clean_name, fresh_name, slug};
 use crate::openings;
 use crate::play::{play_game, solve_puzzle, GameRecord};
 use crate::rng::Rng;
@@ -354,10 +354,17 @@ impl Lab {
             parent: None,
             teachers: Vec::new(),
             mutations: Vec::new(),
-            notes: vec!["Общая основа: оценка движка с весами по умолчанию. Постоянный соперник арен и якорь рейтинга (1500).".into()],
+            notes: Vec::new(),
             genes: Genes::default(),
             created_at: now_iso(),
         });
+        // Older saves: explanations that are no longer shown.
+        for b in state.bots.values_mut() {
+            if b.kind == "genesis" || b.kind == "sandbox" {
+                b.notes.clear();
+            }
+            b.mutations.retain(|m| !m.starts_with("дообучение генов пока"));
+        }
         // Saves made before bot numbers: number the bots in the order they were made.
         let mut unnumbered: Vec<Bot> = state.bots.values().filter(|b| b.code.is_empty()).cloned().collect();
         unnumbered.sort_by(|a, b| (a.born, &a.created_at, &a.id).cmp(&(b.born, &b.created_at, &b.id)));
@@ -528,14 +535,10 @@ impl Lab {
 
     // ------------------------------------------------------------ composition
 
-    fn new_bot(s: &mut State, name_seed: usize, kind: &str, born: u32, parent: &str, genes: Genes) -> String {
-        let base = NAMES[name_seed % NAMES.len()];
-        let mut name = base.to_string();
-        let mut n = 1;
-        while s.bots.contains_key(&slug(&name)) {
-            n += 1;
-            name = format!("{base} {n}");
-        }
+    fn new_bot(s: &mut State, rng: &mut Rng, kind: &str, born: u32, parent: &str, genes: Genes) -> String {
+        let taken: HashSet<String> = s.bots.keys().cloned().collect();
+        let words: HashSet<&str> = s.bots.values().filter_map(|b| base_word(&b.name)).collect();
+        let name = fresh_name(&taken, &words, |n| rng.below(n));
         let id = slug(&name);
         let code = code_for(&s.bots, kind, born, Some(parent));
         s.bots.insert(
@@ -564,12 +567,6 @@ impl Lab {
         let mut roles = BTreeMap::new();
         let mut participants: Vec<String> = Vec::new();
         let size = settings.size;
-        let name_start = rng.below(NAMES.len());
-        let mut name_index = name_start;
-        let mut next_name = || {
-            name_index += 1;
-            name_index
-        };
         let mut seeding: HashMap<String, f64> = HashMap::new();
         match s.generations.last().cloned() {
             None => {
@@ -578,7 +575,7 @@ impl Lab {
                 for _ in 0..size {
                     let mut genes = genesis;
                     let notes = genes.mutate(&mut rng, 0.35);
-                    let id = Lab::new_bot(s, next_name(), "descendant", number, GENESIS, genes);
+                    let id = Lab::new_bot(s, &mut rng, "descendant", number, GENESIS, genes);
                     s.bots.get_mut(&id).unwrap().mutations = notes;
                     roles.insert(id.clone(), "descendant".into());
                     participants.push(id);
@@ -632,7 +629,7 @@ impl Lab {
                     let parent = top[rng.below(top.len())].clone();
                     let mut genes = s.bots[&parent].genes;
                     let notes = genes.mutate(&mut rng, 0.9);
-                    let id = Lab::new_bot(s, next_name(), "mutant", number, &parent, genes);
+                    let id = Lab::new_bot(s, &mut rng, "mutant", number, &parent, genes);
                     s.bots.get_mut(&id).unwrap().mutations = notes;
                     seeding.insert(id.clone(), elo_of(&parent) - 1.0);
                     add(&id, "mutant", &mut participants, &mut roles);
@@ -660,7 +657,7 @@ impl Lab {
                         }
                     }
                     notes.extend(genes.mutate(&mut rng, 0.3));
-                    let id = Lab::new_bot(s, next_name(), "descendant", number, &parent, genes);
+                    let id = Lab::new_bot(s, &mut rng, "descendant", number, &parent, genes);
                     let bot = s.bots.get_mut(&id).unwrap();
                     bot.mutations = notes;
                     bot.teachers = teachers;
@@ -1037,8 +1034,7 @@ impl Lab {
                     };
                     let base = s.bots[&original].clone();
                     let mut genes = base.genes;
-                    let mut notes = genes.mutate(&mut rng, 0.5);
-                    notes.insert(0, "дообучение генов пока = случайная мутация (у ботов с генами нет градиентного обучения)".into());
+                    let notes = genes.mutate(&mut rng, 0.5);
                     let (stem, n) = match original.rsplit_once("-r") {
                         Some((stem, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => (stem.to_string(), n.parse::<u32>().unwrap_or(0) + 1),
                         _ => (original.clone(), 1),
@@ -1223,7 +1219,7 @@ impl Lab {
                 parent: Some(parent.into()),
                 teachers: Vec::new(),
                 mutations: changed,
-                notes: vec!["Экспериментальный бот Sandbox: в Evolution Core не участвует без квалификации.".into()],
+                notes: Vec::new(),
                 genes,
                 created_at: now_iso(),
             },
@@ -1463,7 +1459,8 @@ impl Lab {
                 "elo": g.elo.get(p), "skills": g.skills.get(p)})).collect::<Vec<_>>(),
             "arenas": skill_plan,
             "titles": g.titles,
-            "titleNotes": g.title_notes,
+            // Only results ("никто не набрал …"); older saves also hold explanations, not shown.
+            "titleNotes": g.title_notes.iter().filter(|n| n.contains("никто")).collect::<Vec<_>>(),
             "recovery": g.recovery.iter().map(|r| json!({"original": r.original, "originalName": name(&r.original), "recovered": r.recovered,
                 "recoveredName": name(&r.recovered), "diagnosis": r.diagnosis, "vsOriginal": r.vs_original, "swissPoints": swiss_points.get(&r.recovered),
                 "inSwiss": swiss.contains(&r.recovered),
@@ -1963,6 +1960,11 @@ mod tests {
         let g3 = lab.generation("G3").unwrap();
         assert_eq!(g3["summary"]["status"], "finished");
         assert_eq!(g3["settings"]["size"], 4);
+        // Names: three generations of new bots, no word used twice and no "VEGA 2".
+        let names: Vec<String> = lab.lock().bots.values().filter(|b| b.id != GENESIS && b.kind != "recovered" && b.kind != "sandbox").map(|b| b.name.clone()).collect();
+        let words: HashSet<&str> = names.iter().map(|n| n.as_str()).collect();
+        assert_eq!(words.len(), names.len(), "{names:?}");
+        assert!(names.iter().all(|n| !n.ends_with(|c: char| c.is_ascii_digit())), "{names:?}");
     }
 
     #[test]

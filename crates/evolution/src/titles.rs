@@ -96,7 +96,6 @@ pub fn award(
     }
     for (skill, title) in SINGLE {
         if !available.iter().any(|s| s == skill) {
-            notes.push(format!("{title}: арена «{skill}» пока недоступна, титул не разыгрывался"));
             continue;
         }
         let list: Vec<(&String, f64, f64)> = bots
@@ -108,8 +107,7 @@ pub fn award(
         }
     }
     for (title, skills) in COMBINED {
-        if let Some(missing) = skills.iter().find(|s| !available.iter().any(|a| a == *s)) {
-            notes.push(format!("{title}: нужна арена «{missing}», она пока недоступна"));
+        if skills.iter().any(|s| !available.iter().any(|a| a == *s)) {
             continue;
         }
         let list: Vec<(&String, f64, f64)> = bots
@@ -125,13 +123,12 @@ pub fn award(
             })
             .collect();
         if list.is_empty() {
-            notes.push(format!("{title}: никто не прошёл порог {COMBINED_THRESHOLD} по каждому навыку"));
+            notes.push(format!("{title}: никто не набрал {COMBINED_THRESHOLD} по всем навыкам"));
         }
         for (place, (bot, value, _)) in rank(list, elo).into_iter().take(3).enumerate() {
             awards.push(make(title, bot, place as u8 + 1, true, Some(value)));
         }
     }
-    notes.push("Alpha Prime, Absolute Alpha и Apex Sovereign не выдаются: протокол отбора ещё не утверждён (бриф §10.1, §10.3)".into());
     (awards, notes)
 }
 
@@ -171,6 +168,6 @@ mod tests {
         assert_eq!(find("chaos"), vec![("c", 1), ("a", 2), ("b", 3)]);
         assert_eq!(find("trickster"), vec![("a", 1)], "only a passes 60 in both; places not filled artificially");
         assert!(find("hunter").is_empty() && find("sovereign").is_empty() && find("alpha-prime").is_empty());
-        assert!(notes.iter().any(|n| n.starts_with("sovereign")));
+        assert!(notes.iter().all(|n| n.contains("никто")), "only results, no explanations: {notes:?}");
     }
 }

@@ -80,9 +80,17 @@ async function openLab(){
  const puzzles={'index.json':JSON.stringify(index)}
  const names=(index.buckets||[]).map(b=>b.file).filter(f=>/^r\d{4}\.json$/.test(f))
  await Promise.all(names.map(async f=>{const r=await fetch('../data/puzzles/'+f);if(r.ok)puzzles[f]=await r.text()}))
+ // Start positions of the arenas Positional, Conversion and Survival (may be missing: those arenas then say so).
+ const evals={}
+ const evalIndex=await fetch('../data/evals/index.json').then(r=>r.ok?r.text():null).catch(()=>null)
+ if(evalIndex){
+  evals['index.json']=evalIndex
+  let list=[];try{list=JSON.parse(evalIndex).files.map(f=>f.file).filter(f=>/^(positional|conversion|survival)\.json$/.test(f))}catch{}
+  await Promise.all(list.map(async f=>{const r=await fetch('../data/evals/'+f);if(r.ok)evals[f]=await r.text()}))
+ }
  const files=await readFiles()
  now()
- call('lab_open\n'+JSON.stringify({files,puzzles}))
+ call('lab_open\n'+JSON.stringify({files,puzzles,evals}))
  lab='open'
  save()
  schedule()

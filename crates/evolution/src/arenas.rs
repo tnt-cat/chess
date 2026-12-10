@@ -4,7 +4,10 @@
 //! - task arenas (Tactical, Creativity): the bot must find the puzzle's moves within the node limit;
 //! - game arenas (Attack, Defense, Endgame, Opening): the bot plays the solving side of the puzzle
 //!   position against a fixed opponent (GENESIS-000, the same limits), score = points.
-//! Positional, Conversion and Survival need the Lichess evaluation database (not imported yet);
+//! Positional, Conversion and Survival start from positions of the Lichess evaluation database
+//! (web/data/evals, scripts/evals): the bot plays the side to move against GENESIS-000 from a balanced
+//! quiet middlegame, a won position (must convert) or a worse one (must resist). Such a position is kept
+//! as a `Puzzle` with no moves and the theme `eval:<category>`.
 //! Human Simulation needs a human-move model; Speed is optional. They are listed as unavailable,
 //! never faked.
 
@@ -45,11 +48,11 @@ pub struct SkillDef {
 pub const SKILLS: [SkillDef; 11] = [
     SkillDef { code: "attack", mode: Mode::Games, themes: &["kingsideAttack", "queensideAttack", "attackingF2F7", "exposedKing"], missing: None },
     SkillDef { code: "defense", mode: Mode::Games, themes: &["defensiveMove"], missing: None },
-    SkillDef { code: "positional", mode: Mode::Games, themes: &[], missing: Some("нужна база оценок позиций Lichess (ещё не импортирована)") },
+    SkillDef { code: "positional", mode: Mode::Games, themes: &["eval:positional"], missing: None },
     SkillDef { code: "endgame", mode: Mode::Games, themes: &["endgame"], missing: None },
     SkillDef { code: "opening", mode: Mode::Games, themes: &["opening"], missing: None },
-    SkillDef { code: "conversion", mode: Mode::Games, themes: &[], missing: Some("нужна база оценок позиций Lichess (ещё не импортирована)") },
-    SkillDef { code: "survival", mode: Mode::Games, themes: &[], missing: Some("нужна база оценок позиций Lichess (ещё не импортирована)") },
+    SkillDef { code: "conversion", mode: Mode::Games, themes: &["eval:conversion"], missing: None },
+    SkillDef { code: "survival", mode: Mode::Games, themes: &["eval:survival"], missing: None },
     SkillDef {
         code: "tactical",
         mode: Mode::Tasks,
@@ -72,9 +75,56 @@ pub struct SkillPlan {
     pub items: Vec<Puzzle>,
 }
 
-/// Loads every puzzle from web/data/puzzles (index.json + rating files). Missing set → empty.
+/// Loads every puzzle from web/data/puzzles (index.json + rating files) and the evaluated start positions
+/// from the folder next to it, web/data/evals. A missing set → nothing from it.
 pub fn load_puzzles(dir: &Path) -> Vec<Puzzle> {
-    read_puzzles(|name| std::fs::read_to_string(dir.join(name)).ok())
+    let mut all = read_puzzles(|name| std::fs::read_to_string(dir.join(name)).ok());
+    if let Some(evals) = dir.parent().map(|p| p.join("evals")) {
+        all.extend(read_evals(|name| std::fs::read_to_string(evals.join(name)).ok()));
+    }
+    all
+}
+
+/// Start positions from web/data/evals (index.json + one file per category), as puzzles with no moves
+/// and the theme `eval:<category>`. Only the three known file names are asked for.
+pub fn read_evals(read: impl Fn(&str) -> Option<String>) -> Vec<Puzzle> {
+    #[derive(Deserialize)]
+    struct Entry {
+        file: String,
+    }
+    #[derive(Deserialize)]
+    struct Index {
+        files: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Position {
+        id: String,
+        fen: String,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        category: String,
+        positions: Vec<Position>,
+    }
+    const CATEGORIES: [&str; 3] = ["positional", "conversion", "survival"];
+    let Some(text) = read("index.json") else { return Vec::new() };
+    let Ok(index) = serde_json::from_str::<Index>(&text) else { return Vec::new() };
+    let mut all = Vec::new();
+    for e in index.files {
+        let Some(category) = CATEGORIES.iter().find(|c| e.file == format!("{c}.json")) else { continue };
+        let Some(Ok(f)) = read(&e.file).map(|t| serde_json::from_str::<File>(&t)) else { continue };
+        if f.category != *category {
+            continue;
+        }
+        all.extend(f.positions.into_iter().filter(|p| p.id.len() <= 16 && p.fen.len() <= 100).map(|p| Puzzle {
+            id: p.id,
+            fen: p.fen,
+            moves: Vec::new(),
+            rating: 0,
+            themes: vec![format!("eval:{category}")],
+        }));
+    }
+    all
 }
 
 /// The same from any source of files by name (the browser passes fetched texts).
@@ -120,9 +170,10 @@ pub fn plan(puzzles: &[Puzzle], seed: u64, tasks: usize, games: usize) -> Vec<Sk
             continue;
         }
         let want = if def.mode == Mode::Tasks { tasks } else { games };
+        // Evaluated start positions (no moves) have no rating; puzzles are taken at rating 1000–2200.
         let mut pool: Vec<&Puzzle> = puzzles
             .iter()
-            .filter(|p| (1000..2200).contains(&p.rating) && p.themes.iter().any(|t| def.themes.contains(&t.as_str())))
+            .filter(|p| (p.moves.is_empty() || (1000..2200).contains(&p.rating)) && p.themes.iter().any(|t| def.themes.contains(&t.as_str())))
             .collect();
         pool.sort_by(|a, b| a.id.cmp(&b.id));
         let mut rng = Rng::new(Rng::derive(seed, k as u64 + 1));
@@ -137,7 +188,13 @@ pub fn plan(puzzles: &[Puzzle], seed: u64, tasks: usize, games: usize) -> Vec<Sk
             code: def.code.into(),
             mode: def.mode,
             available,
-            reason: if available { None } else { Some("в базе задач мало позиций для этой арены".into()) },
+            reason: if available {
+                None
+            } else if def.themes.iter().any(|t| t.starts_with("eval:")) {
+                Some("нет выборки оценок позиций Lichess (web/data/evals)".into())
+            } else {
+                Some("в базе задач мало позиций для этой арены".into())
+            },
             items: if available { items } else { Vec::new() },
         });
     }
@@ -186,6 +243,64 @@ mod tests {
         assert!(!get("positional").available && get("positional").reason.is_some());
         assert!(!get("attack").available, "no attack puzzles in this set");
         assert_eq!(a.len(), 11);
+    }
+
+    #[test]
+    fn evaluated_positions_are_read_by_known_names_only() {
+        let files = std::collections::HashMap::from([
+            ("index.json", r#"{"files":[{"file":"positional.json"},{"file":"../secret.json"},{"file":"survival.json"}]}"#.to_string()),
+            ("positional.json", r#"{"category":"positional","positions":[{"id":"Eabc","fen":"8/8/8/8/8/8/8/K6k w - - 0 1","cp":0}]}"#.to_string()),
+            ("survival.json", r#"{"category":"conversion","positions":[{"id":"Ex","fen":"x"}]}"#.to_string()),
+            ("../secret.json", r#"{"category":"positional","positions":[{"id":"S","fen":"x"}]}"#.to_string()),
+        ]);
+        let all = read_evals(|name| files.get(name).cloned());
+        assert_eq!(all.len(), 1, "a wrong name or a category that does not match its file is skipped");
+        assert!(all[0].moves.is_empty() && all[0].themes == ["eval:positional"]);
+        let mut pool = all.clone();
+        for i in 0..12 {
+            pool.push(Puzzle { id: format!("E{i}"), fen: "x".into(), moves: vec![], rating: 0, themes: vec!["eval:positional".into()] });
+        }
+        let get = |plans: &[SkillPlan], code: &str| plans.iter().find(|s| s.code == code).cloned().unwrap();
+        let plans = plan(&pool, 7, 10, 10);
+        assert!(get(&plans, "positional").available && get(&plans, "positional").items.len() == 10);
+        assert!(get(&plans, "conversion").reason.as_deref().unwrap().contains("web/data/evals"));
+    }
+
+    /// The set in the repository (when there is one): every category is present, and the Lichess
+    /// evaluation agrees in sign with our own engine in most won and lost positions (it is White's view,
+    /// turned to the side to move by select.py's categories).
+    #[test]
+    fn evaluated_positions_in_the_repository_agree_with_our_engine() {
+        use chess_engine::{Limits, Score, Searcher};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/data/evals");
+        let all = read_evals(|name| std::fs::read_to_string(dir.join(name)).ok());
+        if all.is_empty() {
+            eprintln!("no web/data/evals yet: skipped");
+            return;
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        for (category, sign) in [("eval:conversion", 1), ("eval:survival", -1), ("eval:positional", 0)] {
+            let set: Vec<&Puzzle> = all.iter().filter(|p| p.themes[0] == category).collect();
+            assert!(set.len() >= 50, "{category}: {}", set.len());
+            if sign == 0 {
+                continue;
+            }
+            let mut agree = 0;
+            let sample: Vec<&&Puzzle> = set.iter().take(40).collect();
+            for p in &sample {
+                let game = chess_core::Game::from_uci(&p.fen, &[] as &[String]).expect("checked by scripts/evals/check.cjs");
+                let out = Searcher::new(4).search(&game, Limits { nodes: 20_000, time: None, ..Limits::default() }, &stop, |_| {}).unwrap();
+                let ours = match out.score {
+                    Score::Cp(cp) => cp.signum(),
+                    Score::Mate(m) => m.signum(),
+                };
+                if ours == sign {
+                    agree += 1;
+                }
+            }
+            eprintln!("{category}: our engine agrees in {agree} of {}", sample.len());
+            assert!(agree * 10 >= sample.len() * 7, "{category}: our engine agrees in {agree} of {}", sample.len());
+        }
     }
 
     #[test]

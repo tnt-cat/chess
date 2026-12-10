@@ -4,7 +4,7 @@
 //!
 //! Commands (first line), answers are JSON with `"ok"`:
 //! - `clock\n<ms since 1970>` — the current time (Rust has no clock in the browser);
-//! - `lab_open\n{"files":{name:text}, "puzzles":{name:text}}` — opens Evolution Core and Sandbox
+//! - `lab_open\n{"files":{name:text}, "puzzles":{name:text}, "evals"?:{name:text}}` — opens Evolution Core and Sandbox
 //!   from the files saved in IndexedDB and the puzzle set;
 //! - `lab_tick\n<units>` → `{"busy"}` — runs a little of the generation or Sandbox queue;
 //! - `lab_changed` → `{"files":[[name, text]…]}` — files to save to IndexedDB;
@@ -78,12 +78,16 @@ fn open(body: &str) -> Result<Value, Error> {
     struct Open {
         files: BTreeMap<String, String>,
         puzzles: BTreeMap<String, String>,
+        /// web/data/evals files (start positions of three arenas); absent → those arenas say so.
+        #[serde(default)]
+        evals: BTreeMap<String, String>,
     }
     if body.len() > MAX_OPEN_BYTES {
         return Err(Error::new("saved lab is too large"));
     }
     let request: Open = serde_json::from_str(body).map_err(|_| Error::new("bad lab files"))?;
-    let puzzles = arenas::read_puzzles(|name| request.puzzles.get(name).cloned());
+    let mut puzzles = arenas::read_puzzles(|name| request.puzzles.get(name).cloned());
+    puzzles.extend(arenas::read_evals(|name| request.evals.get(name).cloned()));
     let store = Arc::new(MemoryStore::new(request.files));
     let lab = Lab::open_with(store.clone(), puzzles, 0).map_err(|e| Error::new(format!("lab: {e}")))?;
     let count = lab.puzzle_count();

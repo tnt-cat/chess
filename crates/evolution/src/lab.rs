@@ -954,13 +954,14 @@ impl Lab {
                 Mode::Tasks => solve_puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop)
                     .map(|ok| (if ok { 1.0 } else { 0.0 }, None)),
                 Mode::Games => {
-                    let prelude = vec![u.puzzle.moves[0].clone()];
+                    // A puzzle starts after the opponent's first move; an evaluated position starts as it is.
+                    let prelude: Vec<String> = u.puzzle.moves.first().cloned().into_iter().collect();
                     let solver_white = chess_core::Game::from_uci(&u.puzzle.fen, &prelude).ok()?.current().side() == chess_core::Color::White;
                     let (w, b) = if solver_white { (&evals[&u.bot], &evals[GENESIS]) } else { (&evals[GENESIS], &evals[&u.bot]) };
                     let record = play_game(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
                     let points = if solver_white { record.white_points() } else { 1.0 - record.white_points() };
                     let (white, black) = if solver_white { (u.bot.clone(), GENESIS.to_string()) } else { (GENESIS.to_string(), u.bot.clone()) };
-                    Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · задача {}", u.skill, u.puzzle.id), record })))
+                    Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · {} {}", u.skill, if u.puzzle.moves.is_empty() { "позиция" } else { "задача" }, u.puzzle.id), record })))
                 }
             },
             |u, (points, game)| {
@@ -1984,7 +1985,9 @@ mod tests {
         assert_eq!(t["losses"].as_object().unwrap().values().filter(|v| v.as_u64() == Some(3)).count(), 5);
         // Arenas: every available skill measured for every bot; unavailable ones listed honestly.
         let arenas = g1["arenas"].as_array().unwrap();
-        assert!(arenas.iter().any(|a| a["code"] == "positional" && a["available"] == false && a["reason"].is_string()));
+        assert!(arenas.iter().any(|a| a["code"] == "human" && a["available"] == false && a["reason"].is_string()));
+        let evals_in_repo = puzzles_dir().parent().unwrap().join("evals/index.json").exists();
+        assert!(arenas.iter().any(|a| a["code"] == "positional" && a["available"] == evals_in_repo), "positional runs once web/data/evals exists");
         let available = arenas.iter().filter(|a| a["available"] == true).count();
         assert!(available >= 4, "tactical, creativity, endgame, opening… available: {available}");
         for p in g1["participants"].as_array().unwrap() {

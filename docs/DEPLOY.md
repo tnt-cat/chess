@@ -36,7 +36,12 @@
    - **Production branch** (ветка): `site` — если на этом шаге поля нет, поменяй после создания (шаг 6);
    - **Build command** (команда сборки): оставь **пустым**;
    - **Deploy command**: `npx wrangler deploy` (обычно стоит по умолчанию);
-   - **Root directory** (папка): `/`.
+   - **Root directory** (папка): `/`;
+   - **API token**: выбери уже готовый токен сборки из списка (Cloudflare создаёт его сам, например
+     «… build token» от другого проекта — подходит, он в том же аккаунте). Новый создавать не обязательно.
+     IP-фильтр и срок действия токену **не ставить**: сборщик Cloudflare работает с разных адресов,
+     и с фильтром сайт перестанет обновляться. Токен никому не присылать (Claude он не нужен).
+   - **Enable Preview builds** — выключить.
 5. Нажми **Create and deploy** / **Save and Deploy**.
 6. Если ветку выбрать не дали: открой созданный Worker → **Settings** → **Build** → **Branch control** →
    Production branch = `site`. Там же **выключи сборки для других веток** (Builds for non-production branches),

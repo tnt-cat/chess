@@ -51,6 +51,10 @@ pub fn now_iso() -> String {
 pub struct Bot {
     pub id: String,
     pub name: String,
+    /// Short number shown next to the name: "G1-12" (12th bot born in G1), "G1-12-R1" (its Recovery
+    /// version), "SB-3" (Sandbox), "G0" (GENESIS-000). Never changes; old saves get one on open.
+    #[serde(default)]
+    pub code: String,
     /// genesis, descendant, mutant, recovered or sandbox. Originals keep their id between generations.
     pub kind: String,
     pub born: u32,
@@ -76,6 +80,23 @@ pub struct Settings {
     pub recovery_rounds: u32,
     pub max_plies: usize,
     pub arena_plies: usize,
+    /// Pairs of games in a match (each pair: both colours from one opening). 2 pairs = 4 games.
+    /// Saves made before this setting played one pair.
+    #[serde(default = "one_pair")]
+    pub match_pairs: u32,
+    /// Recovered versions admitted to the Recovery Swiss event: the best by their match against the
+    /// original. Every eliminated bot still gets its new version and that match (brief §11:
+    /// minimal budget for all, more for the promising ones).
+    #[serde(default = "swiss_max")]
+    pub recovery_swiss_max: usize,
+}
+
+fn one_pair() -> u32 {
+    1
+}
+
+fn swiss_max() -> usize {
+    16
 }
 
 impl Default for Settings {
@@ -90,6 +111,8 @@ impl Default for Settings {
             recovery_rounds: 3,
             max_plies: 240,
             arena_plies: 120,
+            match_pairs: 2,
+            recovery_swiss_max: 16,
         }
     }
 }
@@ -106,6 +129,8 @@ impl Settings {
         self.recovery_rounds = self.recovery_rounds.clamp(1, 9);
         self.max_plies = self.max_plies.clamp(60, 600);
         self.arena_plies = self.arena_plies.clamp(20, 300);
+        self.match_pairs = self.match_pairs.clamp(1, 5);
+        self.recovery_swiss_max = self.recovery_swiss_max.clamp(2, 64);
         self
     }
 }
@@ -172,7 +197,7 @@ pub struct RecoveryEntry {
     pub original: String,
     pub recovered: String,
     pub diagnosis: String,
-    /// Points of the new version in two games against its original (None until played).
+    /// Points of the new version in its match against the original (None until played).
     pub vs_original: Option<f64>,
     pub games: Vec<String>,
 }
@@ -321,6 +346,7 @@ impl Lab {
         state.bots.entry(GENESIS.into()).or_insert_with(|| Bot {
             id: GENESIS.into(),
             name: "GENESIS-000".into(),
+            code: "G0".into(),
             kind: "genesis".into(),
             born: 0,
             parent: None,
@@ -330,6 +356,13 @@ impl Lab {
             genes: Genes::default(),
             created_at: now_iso(),
         });
+        // Saves made before bot numbers: number the bots in the order they were made.
+        let mut unnumbered: Vec<Bot> = state.bots.values().filter(|b| b.code.is_empty()).cloned().collect();
+        unnumbered.sort_by(|a, b| (a.born, &a.created_at, &a.id).cmp(&(b.born, &b.created_at, &b.id)));
+        for b in unnumbered {
+            let code = code_for(&state.bots, &b.kind, b.born, b.parent.as_deref());
+            state.bots.get_mut(&b.id).unwrap().code = code;
+        }
         let lab = Arc::new(Lab {
             store,
             puzzles,
@@ -491,11 +524,13 @@ impl Lab {
             name = format!("{base} {n}");
         }
         let id = slug(&name);
+        let code = code_for(&s.bots, kind, born, Some(parent));
         s.bots.insert(
             id.clone(),
             Bot {
                 id: id.clone(),
                 name,
+                code,
                 kind: kind.into(),
                 born,
                 parent: Some(parent.into()),
@@ -742,7 +777,8 @@ impl Lab {
         }
     }
 
-    /// Plays a match: two games from one opening, then tie-break pairs; the seed rule last.
+    /// Plays a match: `match_pairs` pairs of games (both colours, a new opening for each pair), then
+    /// tie-break pairs while the score is level; the seed rule last.
     #[allow(clippy::too_many_arguments)]
     fn play_match(
         &self,
@@ -757,8 +793,9 @@ impl Lab {
         let mut games = Vec::new();
         let mut points = [0.0; 2];
         let first = (Rng::derive(opening_seed, m.id.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) % openings::OPENINGS.len() as u64) as usize;
-        for pair in 0..=settings.tiebreak_pairs as usize {
-            if pair > 0 && points[0] != points[1] {
+        let pairs = settings.match_pairs.max(1) as usize;
+        for pair in 0..pairs + settings.tiebreak_pairs as usize {
+            if pair >= pairs && points[0] != points[1] {
                 break;
             }
             let opening = openings::moves(first + pair);
@@ -782,7 +819,7 @@ impl Lab {
             }
         }
         let (winner, decided_by) = if points[0] != points[1] {
-            (if points[0] > points[1] { m.a.clone() } else { m.b.clone() }, if games.len() > 2 { "tiebreak" } else { "games" })
+            (if points[0] > points[1] { m.a.clone() } else { m.b.clone() }, if games.len() > 2 * pairs { "tiebreak" } else { "games" })
         } else {
             let rank = |id: &String| seed_order.iter().position(|p| p == id).unwrap_or(usize::MAX);
             (if rank(&m.a) <= rank(&m.b) { m.a.clone() } else { m.b.clone() }, "seed")
@@ -991,11 +1028,13 @@ impl Lab {
                         id = format!("{stem}-r{k}");
                     }
                     let name_stem = base.name.rsplit_once("-R").map(|(a, _)| a.to_string()).unwrap_or(base.name.clone());
+                    let code = code_for(&s.bots, "recovered", g.number, Some(&original));
                     s.bots.insert(
                         id.clone(),
                         Bot {
                             id: id.clone(),
                             name: format!("{name_stem}-R{k}"),
+                            code,
                             kind: "recovered".into(),
                             born: g.number,
                             parent: Some(original.clone()),
@@ -1064,12 +1103,20 @@ impl Lab {
                 let g = s.generations.last_mut().unwrap();
                 let rounds_done = g.swiss.iter().map(|m| m.round).max().unwrap_or(0);
                 if !g.swiss.iter().any(|m| m.status == "planned") {
-                    if rounds_done >= g.settings.recovery_rounds || g.recovery.len() < 2 {
+                    let players = swiss_players(g);
+                    if rounds_done >= g.settings.recovery_rounds || players.len() < 2 {
                         g.stage = "done".into();
                         self.save_generation(&s, true);
                         return;
                     }
-                    let players: Vec<String> = g.recovery.iter().map(|r| r.recovered.clone()).collect();
+                    if rounds_done == 0 && players.len() < g.recovery.len() {
+                        g.log.push(format!(
+                            "{} в швейцарку Recovery допущены {} лучших из {} по матчу с оригиналом",
+                            now_iso(),
+                            players.len(),
+                            g.recovery.len()
+                        ));
+                    }
                     for (a, b) in swiss_pairs(&players, &g.swiss) {
                         let id = format!("S{}", g.swiss.len() + 1);
                         g.swiss.push(MatchEntry {
@@ -1142,11 +1189,13 @@ impl Lab {
             id = format!("{stem}-{n}");
         }
         let changed: Vec<String> = if genes == base.genes { vec!["копия без изменений".into()] } else { vec!["гены изменены вручную в Sandbox".into()] };
+        let code = code_for(&s.bots, "sandbox", 0, Some(parent));
         s.bots.insert(
             id.clone(),
             Bot {
                 id: id.clone(),
                 name,
+                code,
                 kind: "sandbox".into(),
                 born: 0,
                 parent: Some(parent.into()),
@@ -1362,7 +1411,7 @@ impl Lab {
     pub fn generation(&self, id: &str) -> Option<Value> {
         let s = self.lock();
         let g = s.generations.iter().find(|g| g.id == id)?;
-        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        let name = |id: &str| label(&s.bots, id);
         let skill_plan: Vec<Value> = g
             .arena_plan
             .iter()
@@ -1376,6 +1425,7 @@ impl Lab {
                 (&r.recovered, g.swiss.iter().filter(|m| m.status == "finished").map(|m| if m.a == r.recovered { m.points[0] } else if m.b == r.recovered { m.points[1] } else { 0.0 }).sum())
             })
             .collect();
+        let swiss = swiss_players(g);
         Some(json!({
             "demo": false,
             "summary": generation_summary(g),
@@ -1390,6 +1440,7 @@ impl Lab {
             "titleNotes": g.title_notes,
             "recovery": g.recovery.iter().map(|r| json!({"original": r.original, "originalName": name(&r.original), "recovered": r.recovered,
                 "recoveredName": name(&r.recovered), "diagnosis": r.diagnosis, "vsOriginal": r.vs_original, "swissPoints": swiss_points.get(&r.recovered),
+                "inSwiss": swiss.contains(&r.recovered),
                 "games": r.games})).collect::<Vec<_>>(),
             "swiss": g.swiss,
             "log": g.log,
@@ -1412,7 +1463,7 @@ impl Lab {
             "status": status,
             "limit": format!("nodes:{}", g.settings.nodes),
             "participants": g.participants,
-            "names": g.participants.iter().map(|p| (p.clone(), s.bots.get(p).map(|b| b.name.clone()))).collect::<BTreeMap<_, _>>(),
+            "names": g.participants.iter().map(|p| (p.clone(), label(&s.bots, p))).collect::<BTreeMap<_, _>>(),
             "losses": losses,
             "matches": g.matches.iter().map(|m| json!({"id": m.id, "round": m.round, "bracket": m.bracket, "a": m.a, "b": m.b,
                 "status": m.status, "winner": m.winner, "points": m.points, "decidedBy": m.decided_by,
@@ -1428,7 +1479,7 @@ impl Lab {
         } else {
             s.generations.iter().flat_map(|g| g.games.iter()).find(|g| g.id == id)
         }?;
-        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        let name = |id: &str| label(&s.bots, id);
         Some(json!({"demo": false, "id": entry.id, "white": entry.white, "black": entry.black, "whiteName": name(&entry.white),
             "blackName": name(&entry.black), "context": entry.context, "start": entry.record.start, "prelude": entry.record.prelude,
             "moves": entry.record.moves, "result": entry.record.result, "reason": entry.record.reason}))
@@ -1460,7 +1511,7 @@ impl Lab {
                 "active": Some(a.generation) == latest_finished, "provisional": a.provisional, "value": a.value}))
             .collect();
         json!({
-            "id": b.id, "name": b.name, "kind": b.kind, "version": 1,
+            "id": b.id, "name": b.name, "code": b.code, "label": label(&s.bots, &b.id), "kind": b.kind, "version": 1,
             "generation": {"born": if b.born == 0 { Value::Null } else { json!(format!("G{}", b.born)) }, "active": active_gen},
             "bracket": bracket, "status": status, "elo": elo, "titles": titles,
             "skills": skills.iter().map(|r| json!({"code": r.code, "score": r.score, "interval": r.interval, "n": r.n})).collect::<Vec<_>>(),
@@ -1484,7 +1535,7 @@ impl Lab {
 
     pub fn sandbox(&self) -> Value {
         let s = self.lock();
-        let name = |id: &str| s.bots.get(id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string());
+        let name = |id: &str| label(&s.bots, id);
         let jobs: Vec<Value> = s
             .sandbox
             .jobs
@@ -1547,6 +1598,56 @@ fn final_places(g: &Generation) -> Vec<String> {
 
 /// Swiss pairing: by points, neighbours play, no repeated pairs where possible; odd → one waits
 /// (no points), never the same bot twice while others have not waited.
+/// Recovered versions in the Swiss event: the best `recovery_swiss_max` by their match against the
+/// original (ties: the order of elimination). A Swiss started with more players keeps all of them.
+fn swiss_players(g: &Generation) -> Vec<String> {
+    let all: Vec<String> = g.recovery.iter().map(|r| r.recovered.clone()).collect();
+    let mut best: Vec<&RecoveryEntry> = g.recovery.iter().collect();
+    best.sort_by(|a, b| b.vs_original.unwrap_or(0.0).partial_cmp(&a.vs_original.unwrap_or(0.0)).unwrap());
+    let chosen: Vec<String> = best.iter().take(g.settings.recovery_swiss_max.max(2)).map(|r| r.recovered.clone()).collect();
+    if g.swiss.iter().any(|m| !chosen.contains(&m.a) || !chosen.contains(&m.b)) {
+        return all;
+    }
+    all.into_iter().filter(|id| chosen.contains(id)).collect()
+}
+
+/// The next free number for a new bot (see `Bot::code`).
+fn code_for(bots: &BTreeMap<String, Bot>, kind: &str, born: u32, parent: Option<&str>) -> String {
+    let taken = |code: &str| bots.values().any(|b| b.code == code);
+    let next = |prefix: &str| -> String {
+        let n = bots
+            .values()
+            .filter_map(|b| b.code.strip_prefix(prefix))
+            .filter_map(|rest| rest.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("{prefix}{}", n + 1)
+    };
+    match kind {
+        "genesis" => "G0".into(),
+        "sandbox" => next("SB-"),
+        "recovered" => {
+            let parent_code = parent.and_then(|p| bots.get(p)).map(|b| b.code.clone()).filter(|c| !c.is_empty());
+            let Some(parent_code) = parent_code else { return next(&format!("G{born}-")) };
+            let stem = match parent_code.rsplit_once("-R") {
+                Some((stem, k)) if !k.is_empty() && k.chars().all(|c| c.is_ascii_digit()) => stem.to_string(),
+                _ => parent_code,
+            };
+            (1..).map(|k| format!("{stem}-R{k}")).find(|c| !taken(c)).unwrap()
+        }
+        _ => next(&format!("G{born}-")),
+    }
+}
+
+/// "G1-12 · ELARA": the number and the name, for lists and tables.
+fn label(bots: &BTreeMap<String, Bot>, id: &str) -> String {
+    match bots.get(id) {
+        Some(b) if !b.code.is_empty() => format!("{} · {}", b.code, b.name),
+        Some(b) => b.name.clone(),
+        None => id.to_string(),
+    }
+}
+
 fn swiss_pairs(players: &[String], played: &[MatchEntry]) -> Vec<(String, String)> {
     let mut points: HashMap<&String, f64> = players.iter().map(|p| (p, 0.0)).collect();
     let mut met = HashSet::new();
@@ -1586,7 +1687,7 @@ fn progress_of(g: &Generation) -> Value {
         "matches": {"done": matches_done, "estimate": g.settings.lives * n.saturating_sub(1)},
         "arenas": {"done": g.arena.len(), "total": arena_total},
         "recovery": {"done": g.recovery.iter().filter(|r| r.vs_original.is_some()).count() + g.swiss.iter().filter(|m| m.status == "finished").count(),
-                     "total": g.recovery.len() + if g.recovery.len() >= 2 { (g.recovery.len() / 2) * g.settings.recovery_rounds as usize } else { 0 }},
+                     "total": g.recovery.len() + { let n = g.recovery.len().min(g.settings.recovery_swiss_max.max(2)); if n >= 2 { (n / 2) * g.settings.recovery_rounds as usize } else { 0 } }},
         "games": g.games.len(),
     })
 }
@@ -1612,7 +1713,7 @@ mod tests {
     }
 
     fn tiny() -> Settings {
-        Settings { size: 6, nodes: 600, arena_tasks: 4, arena_games: 2, max_plies: 60, arena_plies: 30, recovery_rounds: 2, ..Settings::default() }
+        Settings { size: 6, nodes: 600, arena_tasks: 4, arena_games: 2, max_plies: 60, arena_plies: 30, recovery_rounds: 2, recovery_swiss_max: 3, ..Settings::default() }
     }
 
     fn puzzles_dir() -> PathBuf {
@@ -1694,7 +1795,7 @@ mod tests {
         assert!((15..=17).contains(&matches.len()), "3·(6−1)+k matches, got {}", matches.len());
         for m in matches {
             assert_eq!(m["status"], "finished");
-            assert!(m["games"].as_array().unwrap().len() >= 2);
+            assert!(m["games"].as_array().unwrap().len() >= 4, "two pairs of games by default");
         }
         assert_eq!(t["losses"].as_object().unwrap().values().filter(|v| v.as_u64() == Some(3)).count(), 5);
         // Arenas: every available skill measured for every bot; unavailable ones listed honestly.
@@ -1713,6 +1814,27 @@ mod tests {
         let rec = g1["recovery"].as_array().unwrap();
         assert_eq!(rec.len(), 5);
         assert!(rec.iter().all(|r| r["vsOriginal"].is_number() && r["recovered"].as_str().unwrap().contains("-r1")));
+        // Only the best three by the match against the original play the Swiss.
+        let in_swiss: Vec<&str> = rec.iter().filter(|r| r["inSwiss"] == true).map(|r| r["recovered"].as_str().unwrap()).collect();
+        assert_eq!(in_swiss.len(), 3);
+        let best_out = rec.iter().filter(|r| r["inSwiss"] == false).map(|r| r["vsOriginal"].as_f64().unwrap()).fold(f64::MIN, f64::max);
+        assert!(rec.iter().filter(|r| r["inSwiss"] == true).all(|r| r["vsOriginal"].as_f64().unwrap() >= best_out));
+        for m in g1["swiss"].as_array().unwrap() {
+            assert!(in_swiss.contains(&m["a"].as_str().unwrap()) && in_swiss.contains(&m["b"].as_str().unwrap()));
+        }
+        // Numbers: G1-1…G1-6 for the bots born in G1, "-R1" for their new versions, shown with the name.
+        let views = lab.bots();
+        let views = views["bots"].as_array().unwrap();
+        let mut codes: Vec<String> = views.iter().filter(|b| b["kind"] == "descendant").map(|b| b["code"].as_str().unwrap().to_string()).collect();
+        codes.sort();
+        assert_eq!(codes, (1..=6).map(|n| format!("G1-{n}")).collect::<Vec<_>>());
+        for r in rec {
+            let original = views.iter().find(|b| b["id"] == r["original"]).unwrap();
+            let recovered = views.iter().find(|b| b["id"] == r["recovered"]).unwrap();
+            assert_eq!(recovered["code"].as_str().unwrap(), format!("{}-R1", original["code"].as_str().unwrap()));
+            assert!(r["recoveredName"].as_str().unwrap().starts_with(recovered["code"].as_str().unwrap()));
+        }
+        assert_eq!(t["names"][&champion].as_str().unwrap(), views.iter().find(|b| b["id"] == champion.as_str()).unwrap()["label"].as_str().unwrap());
         // A game can be fetched and replayed with our rules.
         let gid = matches[0]["games"][0]["id"].as_str().unwrap();
         let game = lab.game(gid).unwrap();
@@ -1774,6 +1896,27 @@ mod tests {
         // Sandbox bots never appear in Evolution Core generations.
         assert!(lab.overview()["generations"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_without_numbers_get_them_in_birth_order() {
+        let bot = |id: &str, kind: &str, born: u32, parent: &str, at: &str| {
+            json!({"id": id, "name": id.to_uppercase(), "kind": kind, "born": born, "parent": parent, "teachers": [], "mutations": [],
+                   "notes": [], "genes": Genes::default(), "createdAt": at})
+        };
+        let bots = json!({
+            "nova": bot("nova", "descendant", 1, GENESIS, "2026-01-01T00:00:02Z"),
+            "orion": bot("orion", "descendant", 1, GENESIS, "2026-01-01T00:00:01Z"),
+            "orion-r1": bot("orion-r1", "recovered", 1, "orion", "2026-01-01T00:00:05Z"),
+            "vega": bot("vega", "mutant", 2, "orion", "2026-01-01T00:00:09Z"),
+            "sb-x": bot("sb-x", "sandbox", 0, "orion", "2026-01-01T00:00:03Z"),
+        });
+        let files = BTreeMap::from([("bots.json".to_string(), bots.to_string())]);
+        let lab = Lab::open_with(Arc::new(crate::store::MemoryStore::new(files)), Vec::new(), 0).unwrap();
+        let code = |id: &str| lab.bot(id).unwrap()["code"].as_str().unwrap().to_string();
+        assert_eq!((code("orion"), code("nova"), code("orion-r1"), code("vega"), code("sb-x"), code(GENESIS)),
+            ("G1-1".into(), "G1-2".into(), "G1-1-R1".into(), "G2-1".into(), "SB-1".into(), "G0".into()));
+        assert_eq!(lab.bot("nova").unwrap()["label"], "G1-2 · NOVA");
     }
 
     #[test]

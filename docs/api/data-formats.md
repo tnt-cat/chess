@@ -28,9 +28,12 @@
 `await Data.titles()` → `{demo:false, skills, titles, brackets}`:
 - `skills[]`: `{code, name, optional?}` — навыки арен (`attack`, `defense`, `tactical`…).
 - `titles[]`: `{code, name, kind, skills:[код навыка], legendary?}`, `kind`: `single` | `combined` | `special`.
-- `brackets[]`: `{code, name, nameStatus, losses, optional?, description}`;
-  `code`: `UB` | `LB1` | `LB2` | `LB3` | `REC`; `nameStatus`: `approved` (Apex) | `working`;
-  `losses` — сколько поражений у ботов этой сетки (`null` у Recovery).
+- `brackets[]`: `{code, name, nameStatus, losses, optional?, display?, description}`;
+  `code`: `START` | `UB` | `LB1` | `LB2` | `LB3` | `FINAL` | `REC`. Названия утверждены владельцем 2026-12-10:
+  Старт, Apex · Высшая, Нижняя 1, Нижняя 2, Нижняя 3, Финал за Альфу, Recovery.
+  `START` (`display: true`) — только для показа: так подписывается 1-й раунд матчей с `bracket: "UB"`
+  (в данных матчей кода `START` нет, это не отдельный уровень поражений).
+  `losses` — сколько поражений у ботов этой сетки (`null` у финала и Recovery).
 
 ## Статистика игрока (настоящая, по партиям в этом браузере)
 

@@ -76,6 +76,7 @@ struct StartRequest {
     size: Option<usize>,
     nodes: Option<u64>,
     lives: Option<u32>,
+    match_pairs: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +141,8 @@ pub fn call(lab: Option<&Arc<Lab>>, method: &str, path: &str, body: &[u8], contr
         (_, true, ["api", "lab", "start"]) => {
             let request = body!(StartRequest);
             let d = Settings::default();
-            let settings = Settings { size: request.size.unwrap_or(d.size), nodes: request.nodes.unwrap_or(d.nodes), lives: request.lives.unwrap_or(d.lives), ..d };
+            let settings = Settings { size: request.size.unwrap_or(d.size), nodes: request.nodes.unwrap_or(d.nodes), lives: request.lives.unwrap_or(d.lives),
+                match_pairs: request.match_pairs.unwrap_or(d.match_pairs), ..d };
             match lab.start(Some(settings)) {
                 Ok(id) => ok(json!({ "generation": id })),
                 Err(e) => fail(409, &e.0),

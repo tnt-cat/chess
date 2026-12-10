@@ -37,10 +37,12 @@
   {"code": "apex-sovereign", "name": "Apex Sovereign", "kind": "special", "skills": [], "legendary": true}
  ],
  "brackets": [
-  {"code": "UB", "name": "Apex", "nameStatus": "approved", "losses": 0, "description": "Верхняя сетка: боты без поражений."},
-  {"code": "LB1", "name": "Rift", "nameStatus": "working", "losses": 1, "description": "Нижняя сетка I: одно поражение."},
-  {"code": "LB2", "name": "Abyss", "nameStatus": "working", "losses": 2, "description": "Нижняя сетка II: два поражения. Третье поражение — выбывание из главного турнира."},
-  {"code": "LB3", "name": "Void", "nameStatus": "working", "losses": 3, "optional": true, "description": "Дополнительная нижняя сетка, включается настройкой."},
-  {"code": "REC", "name": "Rebirth", "nameStatus": "working", "losses": null, "description": "Recovery Arena: восстановление выбывших. Не четвёртая сетка, в главный турнир не возвращает."}
+  {"code": "START", "name": "Старт", "nameStatus": "approved", "losses": 0, "display": true, "description": "Первый раунд: все боты без поражений, сильные по посеву против слабых. Не отдельная сетка — проигравший уходит в Нижнюю 1."},
+  {"code": "UB", "name": "Apex · Высшая", "nameStatus": "approved", "losses": 0, "description": "Высшая сетка: боты без поражений. Лучший выходит в финал."},
+  {"code": "LB1", "name": "Нижняя 1", "nameStatus": "approved", "losses": 1, "description": "Нижняя сетка 1: одно поражение."},
+  {"code": "LB2", "name": "Нижняя 2", "nameStatus": "approved", "losses": 2, "description": "Нижняя сетка 2: два поражения. Третье поражение — выбывание из главного турнира и дорога в Recovery."},
+  {"code": "LB3", "name": "Нижняя 3", "nameStatus": "approved", "losses": 3, "optional": true, "description": "Дополнительная нижняя сетка, включается настройкой."},
+  {"code": "FINAL", "name": "Финал за Альфу", "nameStatus": "approved", "losses": null, "description": "Лучшие из Нижней 2 и Нижней 1 играют до выбывания одного, выживший — с лучшим из Apex. Победитель — Альфа поколения."},
+  {"code": "REC", "name": "Recovery", "nameStatus": "approved", "losses": null, "description": "Recovery Arena: новая версия каждого выбывшего, матч с оригиналом, лучшие — в швейцарку. Не сетка, в главный турнир не возвращает."}
  ]
 }

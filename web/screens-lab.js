@@ -3,7 +3,10 @@
 ;(()=>{
  const {esc,b,demoMark,boardHtml,play}=Screens._ui
  const ui=Screens._ui
- const BRACKETS=['UB','LB1','LB2','LB3','FINAL']
+ const BRACKETS=['START','UB','LB1','LB2','LB3','FINAL']
+ // The first round is shown as «Старт»; in the data it is UB (no separate loss level).
+ const shownBracket=m=>m.bracket==='UB'&&m.round===1?'START':m.bracket
+ const bracketName=code=>catalog?.brackets.find(x=>x.code===code)?.name||code
  const ROMAN=['','','II','III']
  const SKILL_NAMES={attack:'Атака',defense:'Защита',positional:'Стратегия',endgame:'Эндшпиль',opening:'Дебюты',conversion:'Реализация',survival:'Выживание',tactical:'Тактика',creativity:'Креативность',human:'Имитация человека',speed:'Скорость'}
  const ROLE_NAMES={original:'оригинал',specialist:'специалист',recovered:'восстановленный',mutant:'мутант',descendant:'потомок'}
@@ -58,7 +61,8 @@
  }
 
  // ---------- Evolution Core ----------
- const C={tab:'live',gen:null,overview:null,tournament:null,generation:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false}
+ // gen: the generation shown on the tabs Поколения / Skill Arenas / Титулы; Live always shows the latest one.
+ const C={tab:'live',gen:null,genOpen:false,overview:null,tournament:null,generation:null,liveT:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false}
  async function loadCore(){
   C.overview=await Data.lab()
   await titlesCatalog()
@@ -66,6 +70,8 @@
   if(!C.gen||!gens.some(g=>g.id===C.gen))C.gen=gens.at(-1)?.id||null
   C.tournament=C.gen?await Data.tournament('T-'+C.gen).catch(()=>null):null
   C.generation=C.gen&&!C.overview.demo?await Data.generation(C.gen).catch(()=>null):null
+  const latest=gens.at(-1)?.id
+  C.liveT=!latest?null:latest===C.gen?C.tournament:await Data.tournament('T-'+latest).catch(()=>null)
   C.bots=(await Data.bots()).bots
  }
  function poll(){
@@ -81,8 +87,9 @@
    C.error=''
    try{
     switch(x){
-     case 'tab':C.tab=v;C.bot=null;C.match=null;break
-     case 'gen':C.gen=v;C.tab='live';C.match=null;await loadCore();break
+     case 'tab':C.tab=v;C.bot=null;C.match=null;C.genOpen=false;break
+     case 'gen':C.gen=v;C.tab='generations';C.genOpen=true;C.match=null;await loadCore();break
+     case 'gens':C.genOpen=false;break
      case 'match':C.match=C.match===v?null:v;break
      case 'game':return openReplay(v,drawCore)
      case 'bot':C.bot=await Data.bot(v);C.tab='bots';break
@@ -90,8 +97,9 @@
      case 'playbot':return ui.ctx.playBot({id:C.bot.id,name:C.bot.name})
      case 'start':{
       const size=+document.getElementById('labSize').value,nodes=+document.getElementById('labNodes').value,lives=document.getElementById('labLb3').checked?4:3
+      const matchPairs=+document.getElementById('labPairs').value/2
       C.busy=true;drawCore()
-      await Data.labStart({size,nodes,lives});C.gen=null;await loadCore();C.busy=false;poll();break
+      await Data.labStart({size,nodes,lives,matchPairs});C.gen=null;await loadCore();C.busy=false;poll();break
      }
      case 'resume':C.busy=true;drawCore();await Data.labStart({});await loadCore();C.busy=false;poll();break
      case 'pause':await Data.labPause();await loadCore();break
@@ -101,7 +109,8 @@
    drawCore();poll()
   }
  })
- const nameOf=id=>C.bots?.find(x=>x.id===id)?.name||C.tournament?.names?.[id]||id
+ // «G1-12 · ELARA»: number and name (label from the server; demo bots have only a name).
+ const nameOf=id=>{const x=C.bots?.find(x=>x.id===id);return x?.label||x?.name||C.tournament?.names?.[id]||C.liveT?.names?.[id]||id}
  function controls(){
   const o=C.overview
   if(o.unavailable)return '<p class="lab-card">Сервер лаборатории недоступен: открыт сайт без Rust-сервера. Показаны демо-данные.</p>'
@@ -118,43 +127,67 @@
    '<p>'+(last?'Состав соберётся из итогов '+esc(last.id)+': оригиналы лучших, специалисты, восстановленные, мутанты и потомки.':'16 ботов — мутации общей основы GENESIS-000, без заданных специализаций.')+'</p>'+
    '<label>Ботов <input id="labSize" type="number" min="4" max="64" value="'+d.size+'"></label> '+
    '<label>Узлов на ход <input id="labNodes" type="number" min="500" max="100000" step="500" value="'+d.nodes+'"></label> '+
-   '<label><input id="labLb3" type="checkbox"> Сетка LB3 (четвёртая жизнь)</label>'+
-   '<p><small>Режим Lite. Задач для арен: '+o.puzzles+'. Все считается на сервере; время зависит от компьютера.</small></p>'+
+   '<label>Партий в матче <select id="labPairs">'+[2,4,6].map(n=>'<option'+(n===2*(d.matchPairs||2)?' selected':'')+'>'+n+'</option>').join('')+'</select></label> '+
+   '<label><input id="labLb3" type="checkbox"> Нижняя 3 (четвёртая жизнь)</label>'+
+   '<p><small>Режим Lite. Задач для арен: '+o.puzzles+'. Всё считается '+(Backend.current()==='local'?'в этом браузере, на этом устройстве':'на сервере')+'; время зависит от устройства. Больше партий в матче — честнее результат, но дольше.</small></p>'+
    b('start','Запустить поколение','primary',C.busy?'disabled':'')+'</div>'
  }
  function bracketHtml(t){
   if(!t)return '<p>Турнир ещё не начат.</p>'
-  const groups=BRACKETS.map(code=>[code,t.matches.filter(m=>m.bracket===code)]).filter(([,list])=>list.length)
-  return '<p>Формат: до '+(t.lives||3)+' поражений · лимит '+esc(t.limit)+' · '+(t.champion?'чемпион: <b>'+esc(nameOf(t.champion))+'</b>':'идёт')+'</p>'+
-   groups.map(([code,list])=>'<div class="bracket-col"><h3>'+esc(catalog?.brackets.find(x=>x.code===code)?.name||(code==='FINAL'?'Финал':code))+' <small>'+code+'</small></h3>'+
-    list.map(m=>{
+  const groups=BRACKETS.map(code=>[code,t.matches.filter(m=>shownBracket(m)===code)]).filter(([,list])=>list.length)
+  return '<p>Формат: до '+(t.lives||3)+' поражений · лимит '+esc(t.limit)+' · '+(t.champion?'Альфа: <b>'+esc(nameOf(t.champion))+'</b>':'идёт')+'</p>'+
+   groups.map(([code,list])=>'<div class="bracket-col"><h3>'+esc(bracketName(code))+' <small>'+code+'</small></h3>'+
+    list.map((m,i)=>{
+     const head=i===0||list[i-1].round!==m.round?'<h4>Раунд '+m.round+'</h4>':''
      const cls=id=>m.winner===id?'win':''
      const note=m.decidedBy==='seed'?' · по посеву (ничья после тай-брейков)':m.decidedBy==='tiebreak'?' · тай-брейк':''
-     return '<div class="match">'+b('match-'+m.id,'<small>'+esc(m.id)+' · раунд '+m.round+'</small> <span class="'+cls(m.a)+'">'+esc(nameOf(m.a))+'</span> '+(m.status==='finished'?num(m.points?.[0],1)+' : '+num(m.points?.[1],1):'—')+' <span class="'+cls(m.b)+'">'+esc(nameOf(m.b))+'</span><small>'+note+'</small>','')+
+     return head+'<div class="match">'+b('match-'+m.id,'<small>'+esc(m.id)+'</small> <span class="'+cls(m.a)+'">'+esc(nameOf(m.a))+'</span> '+(m.status==='finished'?num(m.points?.[0],1)+' : '+num(m.points?.[1],1):'—')+' <span class="'+cls(m.b)+'">'+esc(nameOf(m.b))+'</span><small>'+note+'</small>','')+
       (C.match===m.id?'<div class="row">'+m.games.map((g,i)=>b('game-'+g.id,'Партия '+(i+1)+': '+esc(g.result))).join('')+'</div>':'')+'</div>'
     }).join('')+'</div>').join('')
  }
  function recoveryHtml(g){
   if(!g?.recovery?.length)return ''
-  return '<h2>Recovery (Rebirth)</h2><p>Каждый выбывший получил новую версию. Исходные результаты турнира не меняются.</p><table class="lab-table"><tr><th>Новая версия</th><th>Исходный бот</th><th>Диагностика</th><th class="num">Против оригинала (из 2)</th><th class="num">Швейцарка</th></tr>'+
-   g.recovery.map(r=>'<tr><td>'+b('bot-'+r.recovered,esc(r.recoveredName),'')+'</td><td>'+esc(r.originalName)+'</td><td><small>'+esc(r.diagnosis)+'</small></td><td class="num">'+num(r.vsOriginal,1)+'</td><td class="num">'+num(r.swissPoints,1)+'</td></tr>').join('')+'</table>'
+  const max=g.settings?.recoverySwissMax
+  return '<h2>Recovery</h2><p>Каждый выбывший получил новую версию и сыграл матч со своим оригиналом. '+(max?'В швейцарку проходят до '+max+' лучших по этому матчу. ':'')+'Исходные результаты турнира не меняются.</p><table class="lab-table"><tr><th>Новая версия</th><th>Исходный бот</th><th>Диагностика</th><th class="num">Против оригинала</th><th class="num">Швейцарка</th></tr>'+
+   g.recovery.map(r=>'<tr><td>'+b('bot-'+r.recovered,esc(r.recoveredName),'')+'</td><td>'+esc(r.originalName)+'</td><td><small>'+esc(r.diagnosis)+'</small></td><td class="num">'+num(r.vsOriginal,1)+(r.games?.length?' из '+r.games.length:'')+'</td><td class="num">'+(r.inSwiss===false?'не прошёл':num(r.swissPoints,1))+'</td></tr>').join('')+'</table>'
+ }
+ // Live: only what is happening now in the latest generation; the full results are on «Поколения».
+ function matchLine(m){
+  const score=m.status==='finished'?num(m.points?.[0],1)+' : '+num(m.points?.[1],1):'играют'
+  return '<div class="match"><small>'+esc(bracketName(shownBracket(m)))+' · раунд '+m.round+'</small> <span class="'+(m.winner===m.a?'win':'')+'">'+esc(nameOf(m.a))+'</span> '+score+' <span class="'+(m.winner===m.b?'win':'')+'">'+esc(nameOf(m.b))+'</span></div>'
  }
  function liveHtml(){
-  const g=C.generation,t=C.tournament
+  const o=C.overview,last=o.generations?.at(-1),t=C.liveT
   let html=controls()
-  if(C.gen)html+='<h2>'+esc(C.gen)+(g?' · '+esc(STAGES[g.summary.stage]||''):'')+'</h2>'
+  if(!last)return html
+  if(last.status==='finished'){
+   return html+'<div class="lab-card"><h3>'+esc(last.id)+' закончено</h3><p>Альфа: <b>'+esc(last.champion?nameOf(last.champion):'—')+'</b></p>'+b('gen-'+last.id,'Все итоги '+esc(last.id),'')+'</div>'
+  }
+  const now=(t?.matches||[]).filter(m=>m.status==='planned')
+  const done=(t?.matches||[]).filter(m=>m.status==='finished').slice(-6).reverse()
+  const stage=o.progress?.stage||last.stage
+  html+='<div class="lab-card"><h3>Сейчас · '+esc(last.id)+' · '+esc(STAGES[stage]||stage||'')+'</h3>'
+  if(stage==='tournament')html+=(now.length?'<p><small>Играют сейчас (раунд '+now[0].round+'):</small></p>'+now.map(matchLine).join(''):'<p><small>Готовится следующий раунд.</small></p>')+
+   (done.length?'<p><small>Последние результаты:</small></p>'+done.map(matchLine).join(''):'')
+  else html+='<p>Главный турнир окончен'+(t?.champion?', Альфа: <b>'+esc(nameOf(t.champion))+'</b>':'')+'. '+(stage==='arenas'?'Каждый бот проходит арены навыков.':stage==='recovery'?'Выбывшие получают новые версии и играют Recovery.':'')+'</p>'
+  return html+b('gen-'+last.id,'Сетка и итоги '+esc(last.id),'')+'</div>'
+ }
+ function generationDetail(){
+  const g=C.generation,t=C.tournament
+  let html=b('gens','‹ Все поколения')+'<h2>'+esc(C.gen)+(g?' · '+esc(STAGES[g.summary.stage]||''):'')+'</h2>'
+  if(g?.settings)html+='<p><small>'+g.settings.size+' ботов · '+2*(g.settings.matchPairs||1)+' партии в матче · '+g.settings.nodes+' узлов на ход</small></p>'
   if(g&&g.titles.length)html+='<div class="lab-card"><h3>Титулы '+esc(C.gen)+'</h3>'+g.titles.map(a=>chip(a)+' '+esc(nameOf(a.bot))).join('<br>')+'<p><small>'+g.titleNotes.map(esc).join('<br>')+'</small></p></div>'
-  html+=bracketHtml(t)+recoveryHtml(g)
-  return html
+  return html+bracketHtml(t)+recoveryHtml(g)
  }
  function generationsHtml(){
   const gens=C.overview.generations||[]
   if(!gens.length)return '<p>Поколений ещё нет. Запустите первое на вкладке Live.</p>'
+  if(C.genOpen&&C.gen)return generationDetail()
   return '<table class="lab-table"><tr><th>Поколение</th><th>Статус</th><th class="num">Ботов</th><th>Чемпион</th><th>Лимит</th><th>Начато</th><th>Закончено</th></tr>'+
    gens.slice().reverse().map(g=>'<tr><td>'+b('gen-'+g.id,esc(g.id),'')+'</td><td>'+esc(st(g.status))+(g.stage&&g.status!=='finished'?' · '+esc(STAGES[g.stage]||g.stage):'')+'</td><td class="num">'+g.size+'</td><td>'+esc(g.champion?nameOf(g.champion):'—')+'</td><td>'+esc(g.limit||'')+'</td><td>'+esc((g.startedAt||'').slice(0,16).replace('T',' '))+'</td><td>'+esc((g.finishedAt||'—').slice(0,16).replace('T',' '))+'</td></tr>').join('')+'</table>'
  }
  function botCard(x){
-  return '<div class="lab-card">'+b('bot-'+x.id,'<h3>'+esc(x.name)+'</h3>','')+'<small>'+esc(KIND_NAMES[x.kind]||x.kind||'')+' · '+esc(st(x.status))+(x.bracket?' · '+esc(x.bracket):'')+(x.generation?.born?' · рождён '+esc(x.generation.born):'')+'</small>'+
+  return '<div class="lab-card">'+b('bot-'+x.id,'<h3>'+(x.code?'<small>'+esc(x.code)+'</small> ':'')+esc(x.name)+'</h3>','')+'<small>'+esc(KIND_NAMES[x.kind]||x.kind||'')+' · '+esc(st(x.status))+(x.bracket?' · '+esc(x.bracket):'')+(x.generation?.born?' · рождён '+esc(x.generation.born):'')+'</small>'+
    (x.elo?'<p>Elo '+num(x.elo.value)+' <small>['+num(x.elo.interval[0])+'–'+num(x.elo.interval[1])+'], внутренний</small></p>':'')+
    '<div>'+(x.titles||[]).filter(t=>t.active!==false).map(chip).join('')+'</div></div>'
  }
@@ -163,7 +196,7 @@
  }
  function botDetail(x){
   const link=id=>id?b('bot-'+id,esc(nameOf(id)),''):'—'
-  return b('back','‹ Все боты')+'<div class="lab-card"><h2>'+esc(x.name)+'</h2>'+demoMark(x.demo)+
+  return b('back','‹ Все боты')+'<div class="lab-card"><h2>'+(x.code?'<small>'+esc(x.code)+'</small> ':'')+esc(x.name)+'</h2>'+demoMark(x.demo)+
    '<p>'+esc(KIND_NAMES[x.kind]||x.kind||'')+' · '+esc(st(x.status))+(x.bracket?' · сетка '+esc(x.bracket):'')+(x.generation?.born?' · рождён в '+esc(x.generation.born):'')+(x.generation?.active?' · последнее поколение '+esc(x.generation.active):'')+'</p>'+
    (x.elo?'<p>Elo '+num(x.elo.value)+' ['+num(x.elo.interval[0])+'–'+num(x.elo.interval[1])+'] · '+esc(x.elo.kind==='internal'?'внутренний рейтинг движков, не Chess.com':x.elo.kind)+' · '+esc(x.elo.limit)+'</p>':'')+
    '<p>Родитель: '+link(x.parent)+(x.teachers?.length?' · учителя: '+x.teachers.map(link).join(', '):'')+'</p>'+
@@ -188,7 +221,7 @@
    g.arenas.map(a=>{
     const rows=g.participants.map(p=>({p,s:(p.skills||[]).find(s=>s.code===a.code)})).filter(r=>r.s).sort((x,y)=>y.s.score-x.s.score||y.s.interval[0]-x.s.interval[0])
     return '<div class="lab-card"><h3>'+esc(SKILL_NAMES[a.code]||a.code)+' <small>'+(a.mode==='tasks'?'задачи':'партии')+(a.available?' · '+a.n+' позиций':'')+'</small></h3>'+
-     (a.available?(rows.length?'<table class="lab-table"><tr><th>#</th><th>Бот</th><th class="num">Оценка</th><th class="num">95%</th><th class="num">n</th></tr>'+rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+b('bot-'+r.p.id,esc(r.p.name),'')+'</td><td class="num">'+num(r.s.score)+'</td><td class="num">'+num(r.s.interval[0])+'–'+num(r.s.interval[1])+'</td><td class="num">'+r.s.n+'</td></tr>').join('')+'</table>':'<p>Ещё не измерено.</p>'):'<p>Недоступна: '+esc(a.reason)+'</p>')+'</div>'
+     (a.available?(rows.length?'<table class="lab-table"><tr><th>#</th><th>Бот</th><th class="num">Оценка</th><th class="num">95%</th><th class="num">n</th></tr>'+rows.map((r,i)=>'<tr><td>'+(i+1)+'</td><td>'+b('bot-'+r.p.id,esc(nameOf(r.p.id)),'')+'</td><td class="num">'+num(r.s.score)+'</td><td class="num">'+num(r.s.interval[0])+'–'+num(r.s.interval[1])+'</td><td class="num">'+r.s.n+'</td></tr>').join('')+'</table>':'<p>Ещё не измерено.</p>'):'<p>Недоступна: '+esc(a.reason)+'</p>')+'</div>'
    }).join('')
  }
  function titlesHtml(){
@@ -273,7 +306,7 @@
    '<p><small>Пределы каждого числа — в подсказке поля; сервер их проверит.</small></p><div class="row">'+b('create','Создать','primary')+b('cancel','Отмена')+'</div></div>'
  }
  function jobsHtml(){
-  const nameOfBot=id=>S.bots.find(x=>x.id===id)?.name||id
+  const nameOfBot=id=>{const x=S.bots.find(x=>x.id===id);return x?.label||x?.name||id}
   if(!S.data.jobs.length)return '<p>Заданий ещё не было.</p>'
   return S.data.jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+(j.kind==='match'?'матч':'турнир')+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий на пару · '+j.nodes+' узлов на ход · обучение: '+(j.trainingAllowed?'разрешено для проверки':'выключено')+'</small>'+
    (j.status==='running'?'<div class="progress"><span style="width:'+Math.round(100*j.progress.done/Math.max(1,j.progress.total))+'%"></span></div>':'')+
@@ -283,7 +316,7 @@
  function drawSandbox(){
   if(ui.current!=='sandbox'||!ui.root)return
   if(!S.data){ui.root.innerHTML='<div class="screen"><h1>Sandbox</h1><p class="lab-card">'+esc(S.error||'Sandbox работает только с Rust-сервером Chess.')+'</p></div>';return}
-  const options=(sel)=>S.bots.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===sel?'selected':'')+'>'+esc(x.name)+' · '+esc(KIND_NAMES[x.kind]||x.kind)+'</option>').join('')
+  const options=(sel)=>S.bots.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===sel?'selected':'')+'>'+esc(x.label||x.name)+' · '+esc(KIND_NAMES[x.kind]||x.kind)+'</option>').join('')
   const mine=S.bots.filter(x=>x.kind==='sandbox')
   ui.root.innerHTML='<div class="screen sandbox"><div class="screen-head"><h1>Sandbox</h1><div class="stats"><span>'+(S.data.running?'идёт задание':'свободно')+'</span>'+(S.data.running?b('stop','Остановить'):'')+'</div></div>'+
    '<p>Экспериментальные боты, матчи и турниры. Результаты <b>не влияют</b> на рейтинг, места и титулы Evolution Core.</p>'+
@@ -292,12 +325,12 @@
    '<div class="lab-grid">'+
    '<div class="lab-card"><h3>Бот против бота</h3><label>Белые сначала <select id="sbA">'+options(mine[0]?.id||S.bots.find(x=>x.kind!=='genesis')?.id)+'</select></label><label>Соперник <select id="sbB">'+options('genesis-000')+'</select></label>'+
     '<label>Партий <input id="sbGames" type="number" min="2" max="20" step="2" value="4"></label><label>Узлов на ход <input id="sbNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('match','Запустить матч','primary')+'</div>'+
-   '<div class="lab-card"><h3>Турнир (каждый с каждым)</h3><p><small>2–8 ботов</small></p><div class="pick">'+S.bots.slice(0,60).map(x=>'<label><input type="checkbox" class="sb-pick" value="'+esc(x.id)+'"> '+esc(x.name)+'</label>').join('<br>')+'</div>'+
+   '<div class="lab-card"><h3>Турнир (каждый с каждым)</h3><p><small>2–8 ботов</small></p><div class="pick">'+S.bots.slice(0,60).map(x=>'<label><input type="checkbox" class="sb-pick" value="'+esc(x.id)+'"> '+esc(x.label||x.name)+'</label>').join('<br>')+'</div>'+
     '<label>Партий на пару <select id="sbTourGames"><option>2</option><option>4</option></select></label><label>Узлов на ход <input id="sbTourNodes" type="number" min="500" max="50000" step="500" value="3000"></label>'+b('tour','Запустить турнир','primary')+'</div>'+
    '<div class="lab-card"><h3>Bot Laboratory</h3><p>Новый экспериментальный бот: копия любого бота с вашими генами.</p><label>Основа <select id="sbParent">'+options('genesis-000')+'</select></label>'+b('edit','Настроить гены')+
     '<h3>Сыграть самому</h3><label>Соперник <select id="sbPlay">'+options(mine[0]?.id||'genesis-000')+'</select></label>'+b('play','Играть','primary')+'</div>'+
    '</div>'+(S.editor?editorHtml():'')+
-   (mine.length?'<h2>Мои боты</h2><div class="lab-grid">'+mine.map(x=>'<div class="lab-card"><h3>'+esc(x.name)+'</h3><small>от '+esc(S.bots.find(p=>p.id===x.parent)?.name||x.parent)+'</small><p>'+x.mutations.map(esc).join('<br>')+'</p>'+b('play-'+x.id,'Играть')+'</div>').join('')+'</div>':'')+
+   (mine.length?'<h2>Мои боты</h2><div class="lab-grid">'+mine.map(x=>'<div class="lab-card"><h3>'+(x.code?'<small>'+esc(x.code)+'</small> ':'')+esc(x.name)+'</h3><small>от '+esc(S.bots.find(p=>p.id===x.parent)?.name||x.parent)+'</small><p>'+x.mutations.map(esc).join('<br>')+'</p>'+b('play-'+x.id,'Играть')+'</div>').join('')+'</div>':'')+
    '<h2>Задания</h2>'+jobsHtml()+'</div>'
  }
 })()

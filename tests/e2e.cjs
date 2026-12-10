@@ -39,7 +39,7 @@ const local=!!process.env.CHESS_STATIC
    const p=await Data.nextPuzzle(),t=await Data.titles(),b=await Data.bots()
    return [p.demo,p.moves.length>1,t.brackets[0].name,b.bots.length>0,Data.playerStats().demo]
   })
-  assert.deepEqual(data,[false,true,'Apex',true,false])
+  assert.deepEqual(data,[false,true,'Старт',true,false])
 
   // Trainer: solve a Lichess puzzle by clicking, then give up on the next one.
   await page.click('nav [data-a="puzzles"]')
@@ -74,7 +74,11 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="start"]')
   await until(async()=>{const l=await Data.lab();return !l.demo&&!l.running&&l.generations.at(-1)?.status==='finished'},180000)
   await page.click('[data-x="refresh"]')
+  // Live shows only the latest result; the bracket is on «Поколения»: first round «Старт», bots as «G1-n · NAME».
+  await page.click('.core .lab-card [data-x^="gen-G"]')
   await page.waitForSelector('.core .match')
+  const bracket=await page.innerText('.core')
+  assert.match(bracket,/Старт/);assert.match(bracket,/Финал за Альфу|Нижняя 1/);assert.match(bracket,/G\d+-\d+ · /)
   await page.click('[data-x="tab-bots"]')
   await page.locator('.lab-grid .lab-card button').first().click()
   await page.waitForSelector('[data-x="playbot"]')

@@ -1,0 +1,47 @@
+name: Evals
+# Manual run: streams the start of the Lichess evaluation database (CC0), picks start positions for the
+# arenas Positional, Conversion and Survival (scripts/evals/select.py), checks them with our core
+# (scripts/evals/check.cjs) and pushes the result to the branch data/evals. Claude reviews it and moves it to main.
+on:
+  workflow_dispatch:
+  # Also when the picking scripts change on main (so the set can be rebuilt without a manual run).
+  push:
+    branches: [main]
+    paths: [scripts/evals/**, .github/workflows/evals.yml]
+permissions:
+  contents: read
+concurrency:
+  group: evals
+  cancel-in-progress: false
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Stream the start of the Lichess evaluation database and pick positions
+        run: |
+          # The database is many gigabytes: only the first lines are read, then the stream is cut
+          # (curl and zstd stop with a broken pipe, which is expected here).
+          set +o pipefail
+          curl --fail --location --silent --show-error --max-time 1500 https://database.lichess.org/lichess_db_eval.jsonl.zst \
+            | zstd -dc 2>/dev/null \
+            | python3 -I scripts/evals/select.py --out web/data/evals --per-category 300 --max-lines 3000000
+          test -s web/data/evals/index.json
+      - name: Build the core and check every position
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --locked -p chess-wasm --target wasm32-unknown-unknown
+          install -m 644 target/wasm32-unknown-unknown/release/chess_wasm.wasm web/core/chess_core.wasm
+          node scripts/evals/check.cjs web/data/evals
+          du -sh web/data/evals
+      - name: Push to data/evals
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B data/evals
+          git add web/data/evals
+          git commit -m "Add start positions from the Lichess evaluation database (CC0), picked and checked by scripts/evals"
+          git push --force origin data/evals

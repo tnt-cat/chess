@@ -200,9 +200,15 @@ const Data=(()=>{
  const sandboxJob=({kind,bots,gamesPerPair,nodes})=>api('/api/sandbox/job',{kind,bots,gamesPerPair,nodes})
  const sandboxStop=()=>api('/api/sandbox/stop',{})
  const sandboxSettings=({trainingAllowed})=>api('/api/sandbox/settings',{trainingAllowed:!!trainingAllowed})
+ // History views (no demo data: an empty lab answers with empty lists).
+ const hall=()=>api('/api/lab/hall')
+ const tree=()=>api('/api/lab/tree')
+ const history=()=>api('/api/lab/history')
+ const compare=(a,b)=>api('/api/lab/compare/'+encodeURIComponent(a)+'/'+encodeURIComponent(b))
 
  return {levels,themes,titles,playerStats,puzzleProgress,puzzleSet,puzzleThemes,nextPuzzle,checkPuzzleMove,submitPuzzle,
   lab,bots,bot,generations,generation,tournament,game,labStart,labPause,sandbox,sandboxBot,sandboxJob,sandboxStop,sandboxSettings,
+  hall,tree,history,compare,
   _setLoader(f){loader=f;for(const k in files)delete files[k]}}
 })()
 if(typeof module!=='undefined')module.exports=Data

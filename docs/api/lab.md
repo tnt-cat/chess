@@ -54,15 +54,19 @@
 | Запрос | Тело | Ответ |
 |---|---|---|
 | `GET /api/lab` | — | `{demo:false, running, pausing, progress, defaults, puzzles, threads, generations:[сводка], sandbox}` |
-| `POST /api/lab/start` | `{size?, nodes?, lives?, matchPairs?}` (4–64, 500–100000, 3–4, 1–5) | `{generation}`; продолжает поколение на паузе |
+| `POST /api/lab/start` | `{size?, nodes?, lives?, matchPairs?, tiebreakPairs?, arenaTasks?, arenaGames?, recoveryRounds?, recoverySwissMax?, maxPlies?, arenaPlies?, generations?}` (4–64, 500–100000, 3–4, 1–5, 0–5, 4–100, 2–40, 1–9, 2–64, 60–600, 20–300, 1–20; вне пределов — поправляется) | `{generation}`; продолжает поколение на паузе; `generations` > 1 — серия подряд с теми же настройками, пока не пауза |
 | `POST /api/lab/pause` | `{}` | `{pausing:true}` |
 | `GET /api/lab/generation/{G1}` | — | состав, роли, Elo, навыки, план арен, титулы и заметки, Recovery (`inSwiss`), швейцарка, журнал |
 | `GET /api/lab/tournament/{T-G1}` | — | формат `docs/api/data-formats.md` + `lives`, `losses`, `names`, `points`, `decidedBy` |
 | `GET /api/lab/bots`, `GET /api/lab/bot/{id}` | — | боты в формате `data-formats.md` + `code`, `label`, `kind`, `genes`, `notes`, `createdAt` |
+| `GET /api/lab/hall` | — | Hall of Fame: `{alphas, titles, legends}` (`data-formats.md`) |
+| `GET /api/lab/tree` | — | родословная: `{latest, nodes}` |
+| `GET /api/lab/history` | — | поколения рядом: `{generations}` |
+| `GET /api/lab/compare/{a}/{b}` | — | два бота: карточки, отличающиеся гены, личные встречи |
 | `GET /api/lab/game/{id}` | — | `{white, black, whiteName, blackName, context, start, prelude, moves, result, reason}` |
 | `GET /api/sandbox` | — | `{running, trainingAllowed, geneRanges:[{path, key, index, group, min, max}], bots, jobs:[{id, kind, status, progress, table, pairs…}]}` |
 | `POST /api/sandbox/bot` | `{parent, name, genes?}` | `{id}`; имя 1–24 буквы/цифры/пробел/дефис, гены в пределах |
-| `POST /api/sandbox/job` | `{kind:"match"|"tournament", bots, gamesPerPair, nodes?}` | `{id}`; матч — 2 бота, чётное 2–20 партий; турнир — 2–8 ботов, 2 или 4 партии на пару |
+| `POST /api/sandbox/job` | `{kind:"match"|"tournament"|"league", bots, gamesPerPair, nodes?}` | `{id}`; матч — 2 бота, чётное 2–20 партий; турнир — 2–8 ботов, 2 или 4 партии на пару; Alpha League — 2–9 ботов, первый против каждого, чётное 2–20 |
 | `POST /api/sandbox/stop` | `{}` | останавливает текущее задание и очередь |
 | `POST /api/sandbox/settings` | `{trainingAllowed}` | переключатель «Разрешить использование для обучения» |
 | `POST /api/move` | `{start?, moves, bot: id}` | ход бота лаборатории его генами (лимит узлов поколения, не больше 2 с) |

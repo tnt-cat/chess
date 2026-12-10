@@ -77,6 +77,15 @@ struct StartRequest {
     nodes: Option<u64>,
     lives: Option<u32>,
     match_pairs: Option<u32>,
+    arena_tasks: Option<usize>,
+    arena_games: Option<usize>,
+    tiebreak_pairs: Option<u32>,
+    recovery_rounds: Option<u32>,
+    recovery_swiss_max: Option<usize>,
+    max_plies: Option<usize>,
+    arena_plies: Option<usize>,
+    /// Generations to run one after another (Evolution Control), 1–20.
+    generations: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -137,13 +146,34 @@ pub fn call(lab: Option<&Arc<Lab>>, method: &str, path: &str, body: &[u8], contr
         (true, _, ["api", "lab", "tournament", id]) => by_id(id, &|id| lab.tournament(id)),
         (true, _, ["api", "lab", "bot", id]) => by_id(id, &|id| lab.bot(id)),
         (true, _, ["api", "lab", "game", id]) => by_id(id, &|id| lab.game(id)),
+        (true, _, ["api", "lab", "hall"]) => ok(lab.hall()),
+        (true, _, ["api", "lab", "tree"]) => ok(lab.tree()),
+        (true, _, ["api", "lab", "history"]) => ok(lab.history()),
+        (true, _, ["api", "lab", "compare", a, b]) => {
+            if valid_id(a) && valid_id(b) {
+                found(lab.compare(a, b))
+            } else {
+                fail(400, "bad id")
+            }
+        }
         (true, _, ["api", "sandbox"]) => ok(lab.sandbox()),
         (_, true, ["api", "lab", "start"]) => {
             let request = body!(StartRequest);
             let d = Settings::default();
-            let settings = Settings { size: request.size.unwrap_or(d.size), nodes: request.nodes.unwrap_or(d.nodes), lives: request.lives.unwrap_or(d.lives),
-                match_pairs: request.match_pairs.unwrap_or(d.match_pairs), ..d };
-            match lab.start(Some(settings)) {
+            let settings = Settings {
+                size: request.size.unwrap_or(d.size),
+                nodes: request.nodes.unwrap_or(d.nodes),
+                lives: request.lives.unwrap_or(d.lives),
+                match_pairs: request.match_pairs.unwrap_or(d.match_pairs),
+                arena_tasks: request.arena_tasks.unwrap_or(d.arena_tasks),
+                arena_games: request.arena_games.unwrap_or(d.arena_games),
+                tiebreak_pairs: request.tiebreak_pairs.unwrap_or(d.tiebreak_pairs),
+                recovery_rounds: request.recovery_rounds.unwrap_or(d.recovery_rounds),
+                recovery_swiss_max: request.recovery_swiss_max.unwrap_or(d.recovery_swiss_max),
+                max_plies: request.max_plies.unwrap_or(d.max_plies),
+                arena_plies: request.arena_plies.unwrap_or(d.arena_plies),
+            };
+            match lab.start_series(Some(settings), request.generations.unwrap_or(1)) {
                 Ok(id) => ok(json!({ "generation": id })),
                 Err(e) => fail(409, &e.0),
             }
@@ -165,7 +195,7 @@ pub fn call(lab: Option<&Arc<Lab>>, method: &str, path: &str, body: &[u8], contr
         }
         (_, true, ["api", "sandbox", "job"]) => {
             let request = body!(JobRequest);
-            if request.bots.len() > 8 || !request.bots.iter().all(|b| valid_id(b)) {
+            if request.bots.len() > 9 || !request.bots.iter().all(|b| valid_id(b)) {
                 return fail(400, "bad bots");
             }
             match lab.add_job(&request.kind, &request.bots, request.games_per_pair, request.nodes.unwrap_or(5_000)) {
@@ -221,5 +251,12 @@ mod tests {
         assert_eq!(started.body["generation"], "G1");
         assert_eq!(call(l, "POST", "/api/lab/start", b"", true).status, 409, "already running");
         assert_eq!(call(l, "POST", "/api/lab/pause", b"", true).status, 200);
+        for path in ["/api/lab/hall", "/api/lab/tree", "/api/lab/history", "/api/lab/compare/genesis-000/genesis-000"] {
+            assert_eq!(call(l, "GET", path, b"", false).status, 200, "{path}");
+        }
+        assert_eq!(call(l, "GET", "/api/lab/compare/genesis-000/nobody", b"", false).status, 404);
+        assert_eq!(call(l, "GET", "/api/lab/compare/genesis-000/a%2Fb", b"", false).status, 400);
+        assert_eq!(call(l, "GET", "/api/lab/compare/genesis-000", b"", false).status, 404);
+        assert_eq!(call(l, "POST", "/api/sandbox/job", br#"{"kind":"league","bots":["genesis-000"],"gamesPerPair":2}"#, true).status, 400);
     }
 }

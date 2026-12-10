@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -296,6 +296,8 @@ pub struct Lab {
     sandbox_stop: AtomicBool,
     sandbox_running: AtomicBool,
     last_save: AtomicU64,
+    /// Generations still to start after the current one finishes (Evolution Control: «N подряд»).
+    more: AtomicU32,
 }
 
 #[derive(Debug)]
@@ -376,6 +378,7 @@ impl Lab {
             sandbox_stop: AtomicBool::new(false),
             sandbox_running: AtomicBool::new(false),
             last_save: AtomicU64::new(clock::now_ms()),
+            more: AtomicU32::new(0),
         });
         lab.save_all(&lab.lock());
         if lab.lock().sandbox.jobs.iter().any(|j| j.status == "queued") {
@@ -467,8 +470,18 @@ impl Lab {
     }
 
     /// Asks the running generation to pause after the current games (they are replayed later).
+    /// A planned series of generations is cancelled.
     pub fn pause(&self) {
+        self.more.store(0, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Starts (or continues) and then runs `count` − 1 more generations with the same settings,
+    /// one after another, until a pause. `count` is 1–20.
+    pub fn start_series(self: &Arc<Self>, settings: Option<Settings>, count: u32) -> Result<String, LabError> {
+        let id = self.start(settings)?;
+        self.more.store(count.clamp(1, 20) - 1, Ordering::SeqCst);
+        Ok(id)
     }
 
     pub fn is_running(&self) -> bool {
@@ -771,7 +784,15 @@ impl Lab {
                     g.finished_at = Some(now_iso());
                     g.log.push(format!("{} поколение завершено", now_iso()));
                     self.save_generation(&s, true);
-                    return;
+                    let more = self.more.load(Ordering::SeqCst);
+                    if more == 0 {
+                        return;
+                    }
+                    self.more.store(more - 1, Ordering::SeqCst);
+                    let settings = s.generations.last().unwrap().settings.clone();
+                    let next = self.compose(&mut s, settings);
+                    s.generations.push(next);
+                    self.save_generation(&s, true);
                 }
             }
         }
@@ -1227,7 +1248,9 @@ impl Lab {
             match kind {
                 "match" if bots.len() == 2 && (2..=20).contains(&games_per_pair) && games_per_pair % 2 == 0 => {}
                 "tournament" if (2..=8).contains(&bots.len()) && [2, 4].contains(&games_per_pair) => {}
-                _ => return err("матч: 2 бота и чётное число партий 2–20; турнир: 2–8 ботов, 2 или 4 партии на пару"),
+                // Alpha League (brief §10.3): the first bot against each of the others (up to 8 old Alphas).
+                "league" if (2..=9).contains(&bots.len()) && (2..=20).contains(&games_per_pair) && games_per_pair % 2 == 0 => {}
+                _ => return err("матч: 2 бота и чётное число партий 2–20; турнир: 2–8 ботов, 2 или 4 партии на пару; Alpha League: 2–9 ботов, чётное 2–20"),
             }
             if let Some(missing) = bots.iter().find(|b| !s.bots.contains_key(*b)) {
                 return err(format!("нет бота {missing}"));
@@ -1306,7 +1329,8 @@ impl Lab {
             };
             let evals = self.evaluators(&job.bots);
             let mut pairs = Vec::new();
-            for i in 0..job.bots.len() {
+            let firsts = if job.kind == "league" { 1 } else { job.bots.len() };
+            for i in 0..firsts {
                 for k in i + 1..job.bots.len() {
                     if !job.pairs.iter().any(|p| p.a == job.bots[i] && p.b == job.bots[k]) {
                         pairs.push((job.bots[i].clone(), job.bots[k].clone()));
@@ -1398,6 +1422,7 @@ impl Lab {
             "demo": false,
             "running": self.is_running(),
             "pausing": self.is_running() && self.stop.load(Ordering::SeqCst),
+            "series": self.more.load(Ordering::SeqCst),
             "progress": progress,
             "defaults": Settings::default(),
             "puzzles": self.puzzles.len(),
@@ -1556,7 +1581,7 @@ impl Lab {
                 }
                 let mut rows: Vec<Value> = table.iter().map(|(b, (pts, n))| json!({"bot": b, "name": name(b), "points": pts, "games": n})).collect();
                 rows.sort_by(|a, b| b["points"].as_f64().partial_cmp(&a["points"].as_f64()).unwrap());
-                let total = j.bots.len() * (j.bots.len() - 1) / 2;
+                let total = if j.kind == "league" { j.bots.len() - 1 } else { j.bots.len() * (j.bots.len() - 1) / 2 };
                 json!({"id": j.id, "kind": j.kind, "status": j.status, "bots": j.bots, "gamesPerPair": j.games_per_pair, "nodes": j.nodes,
                     "createdAt": j.created_at, "finishedAt": j.finished_at, "trainingAllowed": j.training_allowed,
                     "progress": {"done": j.pairs.len(), "total": total}, "pairs": j.pairs, "table": rows})
@@ -1565,6 +1590,144 @@ impl Lab {
         json!({"demo": false, "running": self.sandbox_running.load(Ordering::SeqCst), "trainingAllowed": s.sandbox.training_allowed,
             "geneRanges": crate::genes::ranges(),
             "bots": s.bots.values().filter(|b| b.kind == "sandbox").map(|b| Lab::bot_view(&s, b)).collect::<Vec<_>>(), "jobs": jobs})
+    }
+
+    // ------------------------------------------------------------ history views (brief §10.3, §10.4)
+
+    /// Hall of Fame: every Alpha (main champion) and every title ever awarded, newest first.
+    /// Legends: holders of Apex Sovereign (not awarded yet — its protocol is not approved).
+    pub fn hall(&self) -> Value {
+        let s = self.lock();
+        let latest_finished = s.generations.iter().rev().find(|g| g.status == "finished").map(|g| g.number);
+        let entry = |g: &Generation, a: &Award| {
+            json!({"generation": g.id, "bot": a.bot, "label": label(&s.bots, &a.bot), "title": a.code, "place": a.place,
+                "provisional": a.provisional, "value": a.value, "active": Some(g.number) == latest_finished,
+                "elo": g.elo.get(&a.bot).map(|e| e.value)})
+        };
+        let mut alphas = Vec::new();
+        let mut titles = Vec::new();
+        let mut legends = Vec::new();
+        for g in s.generations.iter().rev() {
+            for a in &g.titles {
+                if a.code == "main-champion" {
+                    alphas.push(entry(g, a));
+                } else if a.code == "apex-sovereign" {
+                    legends.push(entry(g, a));
+                } else {
+                    titles.push(entry(g, a));
+                }
+            }
+        }
+        json!({"demo": false, "alphas": alphas, "titles": titles, "legends": legends})
+    }
+
+    /// Family tree: every bot with its parent and teachers. `alive`: plays in the latest generation;
+    /// `lineAlive`: it or one of its descendants does (a line with none is extinct, brief §10.4).
+    pub fn tree(&self) -> Value {
+        let s = self.lock();
+        let latest: HashSet<&String> = s.generations.last().map(|g| g.participants.iter().collect()).unwrap_or_default();
+        let mut line_alive: HashSet<String> = HashSet::new();
+        for id in &latest {
+            let mut cur = Some((*id).clone());
+            let mut steps = 0;
+            while let Some(c) = cur {
+                if !line_alive.insert(c.clone()) || steps > 10_000 {
+                    break;
+                }
+                steps += 1;
+                cur = s.bots.get(&c).and_then(|b| b.parent.clone());
+            }
+        }
+        let titles_of = |id: &str| -> Vec<Value> {
+            s.generations
+                .iter()
+                .flat_map(|g| g.titles.iter().filter(|a| a.bot == id && a.place == 1).map(move |a| json!({"code": a.code, "generation": g.id})))
+                .collect()
+        };
+        let nodes: Vec<Value> = s
+            .bots
+            .values()
+            .map(|b| {
+                let generations: Vec<&String> = s.generations.iter().filter(|g| g.participants.contains(&b.id)).map(|g| &g.id).collect();
+                json!({"id": b.id, "label": label(&s.bots, &b.id), "code": b.code, "kind": b.kind, "born": b.born, "parent": b.parent,
+                    "teachers": b.teachers, "generations": generations, "titles": titles_of(&b.id),
+                    "alive": latest.contains(&b.id), "lineAlive": line_alive.contains(&b.id)})
+            })
+            .collect();
+        json!({"demo": false, "latest": s.generations.last().map(|g| g.id.clone()), "nodes": nodes})
+    }
+
+    /// Generations side by side (Time Machine): champion, Elo spread, how matches were decided, best skills.
+    /// Elo of different generations shares only the anchor GENESIS-000 = 1500, so compare it with care.
+    pub fn history(&self) -> Value {
+        let s = self.lock();
+        let rows: Vec<Value> = s
+            .generations
+            .iter()
+            .map(|g| {
+                let elos: Vec<f64> = g.participants.iter().filter_map(|p| g.elo.get(p).map(|e| e.value)).collect();
+                let mean = if elos.is_empty() { None } else { Some(elos.iter().sum::<f64>() / elos.len() as f64) };
+                let max = elos.iter().cloned().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+                let mut decided: BTreeMap<String, usize> = BTreeMap::new();
+                for m in g.matches.iter().filter(|m| m.status == "finished") {
+                    *decided.entry(m.decided_by.clone().unwrap_or_default()).or_default() += 1;
+                }
+                let mut best: BTreeMap<&String, Value> = BTreeMap::new();
+                for (bot, list) in &g.skills {
+                    for r in list {
+                        let better = best.get(&r.code).and_then(|v| v["score"].as_f64()).is_none_or(|b| r.score > b);
+                        if better {
+                            best.insert(&r.code, json!({"bot": bot, "label": label(&s.bots, bot), "score": r.score}));
+                        }
+                    }
+                }
+                json!({"id": g.id, "status": g.status, "size": g.participants.len(), "matchPairs": g.settings.match_pairs,
+                    "nodes": g.settings.nodes, "champion": g.champion, "championLabel": g.champion.as_deref().map(|c| label(&s.bots, c)),
+                    "championElo": g.champion.as_ref().and_then(|c| g.elo.get(c)).map(|e| e.value), "meanElo": mean, "maxElo": max,
+                    "matches": g.matches.iter().filter(|m| m.status == "finished").count(), "games": g.games.len(),
+                    "decidedBy": decided, "bestSkills": best, "startedAt": g.started_at, "finishedAt": g.finished_at})
+            })
+            .collect();
+        json!({"demo": false, "generations": rows})
+    }
+
+    /// Two bots side by side (Time Machine): their cards, the genes that differ and every game they
+    /// have played against each other (Evolution Core and Sandbox).
+    pub fn compare(&self, a: &str, b: &str) -> Option<Value> {
+        let s = self.lock();
+        let (ba, bb) = (s.bots.get(a)?, s.bots.get(b)?);
+        let (ga, gb) = (serde_json::to_value(ba.genes).ok()?, serde_json::to_value(bb.genes).ok()?);
+        let genes: Vec<Value> = crate::genes::ranges()
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| {
+                        let key = r["key"].as_str()?;
+                        let pick = |g: &Value| match r["index"].as_u64() {
+                            Some(i) => g[key][i as usize].clone(),
+                            None => g[key].clone(),
+                        };
+                        let (va, vb) = (pick(&ga), pick(&gb));
+                        (va != vb).then(|| json!({"path": r["path"], "key": key, "index": r["index"], "group": r["group"], "a": va, "b": vb}))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut points = [0.0; 2];
+        let mut games = Vec::new();
+        let all = s.generations.iter().flat_map(|g| g.games.iter()).chain(s.sandbox.games.iter());
+        for e in all.filter(|e| (e.white == a && e.black == b) || (e.white == b && e.black == a)) {
+            let w = e.record.white_points();
+            let (pa, pb) = if e.white == a { (w, 1.0 - w) } else { (1.0 - w, w) };
+            points[0] += pa;
+            points[1] += pb;
+            games.push(json!({"id": e.id, "white": e.white, "black": e.black, "result": e.record.result, "context": e.context}));
+        }
+        let mut va = Lab::bot_view(&s, ba);
+        let mut vb = Lab::bot_view(&s, bb);
+        va["genes"] = Value::Null;
+        vb["genes"] = Value::Null;
+        Some(json!({"demo": false, "a": va, "b": vb, "genes": genes, "headToHead": {"points": points, "games": games}}))
     }
 }
 
@@ -1778,6 +1941,27 @@ mod tests {
         assert_eq!(sb["jobs"][0]["status"], "finished");
         assert_eq!(sb["jobs"][0]["pairs"].as_array().unwrap().len(), 3);
         assert!(store.take_changed().iter().any(|(n, _)| n == "sandbox.json"));
+        // Alpha League: the first bot against each of the others only.
+        let ids: Vec<String> = sb["bots"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap().to_string()).collect();
+        lab.add_job("league", &[ids[0].clone(), ids[1].clone(), GENESIS.into()], 2, 400).unwrap();
+        while lab.tick(1) {}
+        let league = &lab.sandbox()["jobs"][0];
+        assert_eq!((league["kind"].as_str(), league["status"].as_str()), (Some("league"), Some("finished")));
+        assert!(league["pairs"].as_array().unwrap().iter().all(|p| p["a"] == ids[0].as_str()));
+        assert_eq!(league["progress"]["total"], 2);
+        // A series: the paused G2 continues, then G3 starts by itself with the same settings.
+        lab.start_series(None, 2).unwrap();
+        assert_eq!(lab.overview()["series"], 1);
+        let mut n = 0;
+        while lab.tick(5) {
+            n += 1;
+            assert!(n < 4000, "two tiny generations end");
+        }
+        assert_eq!(lab.overview()["series"], 0);
+        assert_eq!(lab.generation("G2").unwrap()["summary"]["status"], "finished");
+        let g3 = lab.generation("G3").unwrap();
+        assert_eq!(g3["summary"]["status"], "finished");
+        assert_eq!(g3["settings"]["size"], 4);
     }
 
     #[test]
@@ -1865,6 +2049,41 @@ mod tests {
         let bots = lab.bots();
         let champion_view = bots["bots"].as_array().unwrap().iter().find(|b| b["id"] == champion.as_str()).unwrap().clone();
         assert!(champion_view["titles"].as_array().unwrap().iter().any(|t| t["code"] == "main-champion"));
+
+        // Hall of Fame: both Alphas, newest first; no Legends (Apex Sovereign is not awarded).
+        let hall = lab.hall();
+        let alphas = hall["alphas"].as_array().unwrap();
+        assert_eq!(alphas.iter().map(|a| a["generation"].as_str().unwrap()).collect::<Vec<_>>(), ["G2", "G1"]);
+        assert_eq!(alphas[1]["bot"], champion.as_str());
+        assert!(alphas[0]["active"] == true && alphas[1]["active"] == false);
+        assert!(hall["legends"].as_array().unwrap().is_empty() && !hall["titles"].as_array().unwrap().is_empty());
+        // Family tree: GENESIS-000 leads to the latest generation; G1 bots that left have extinct lines.
+        let tree = lab.tree();
+        let nodes = tree["nodes"].as_array().unwrap();
+        let node = |id: &str| nodes.iter().find(|n| n["id"] == id).unwrap();
+        assert!(node(GENESIS)["lineAlive"] == true && node(GENESIS)["alive"] == false);
+        assert!(node(&champion)["alive"] == true && node(&champion)["generations"].as_array().unwrap().len() == 2);
+        assert!(nodes.iter().any(|n| n["born"] == 1 && n["lineAlive"] == false), "some G1 lines died out");
+        for n in nodes.iter().filter(|n| n["alive"] == true) {
+            let mut cur = n["parent"].as_str().map(String::from);
+            while let Some(p) = cur {
+                assert_eq!(node(&p)["lineAlive"], true, "every ancestor of a living bot is on a living line");
+                cur = node(&p)["parent"].as_str().map(String::from);
+            }
+        }
+        // Time Machine: generations side by side and two bots compared.
+        let history = lab.history();
+        let rows = history["generations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["championElo"].is_number() && r["games"].as_u64().unwrap() > 0));
+        let first = &matches[0];
+        let (a, b) = (first["a"].as_str().unwrap(), first["b"].as_str().unwrap());
+        let cmp = lab.compare(a, b).unwrap();
+        assert!(cmp["headToHead"]["games"].as_array().unwrap().len() >= 4, "their G1 match is found");
+        let total: f64 = cmp["headToHead"]["points"].as_array().unwrap().iter().map(|p| p.as_f64().unwrap()).sum();
+        assert_eq!(total, cmp["headToHead"]["games"].as_array().unwrap().len() as f64);
+        assert!(!cmp["genes"].as_array().unwrap().is_empty(), "two different mutations differ in genes");
+        assert!(lab.compare(a, "nobody").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

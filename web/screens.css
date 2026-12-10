@@ -37,4 +37,7 @@
 .genes{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 14px;font-size:14px}
 .genes input{width:80px}
 .replay{max-width:420px}
+.tree,.tree ul{list-style:none;margin:0;padding-left:18px;border-left:1px solid var(--line)}
+.tree li{margin:6px 0}
+.tree li>button{padding:2px 8px}
 @media(max-width:780px){.puzzle-layout{grid-template-columns:1fr}}

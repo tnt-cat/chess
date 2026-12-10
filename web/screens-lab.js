@@ -62,7 +62,16 @@
 
  // ---------- Evolution Core ----------
  // gen: the generation shown on the tabs Поколения / Skill Arenas / Титулы; Live always shows the latest one.
- const C={tab:'live',gen:null,genOpen:false,overview:null,tournament:null,generation:null,liveT:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false}
+ const C={tab:'live',gen:null,genOpen:false,overview:null,tournament:null,generation:null,liveT:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false,
+  hall:null,tree:null,treeAll:false,history:null,cmp:null,cmpA:null,cmpB:null,jobs:null,message:''}
+ // Data of the history tabs, loaded when the tab opens.
+ async function loadTab(){
+  if(C.overview?.demo)return
+  if(C.tab==='hall'||C.tab==='league')C.hall=await Data.hall()
+  if(C.tab==='tree')C.tree=await Data.tree()
+  if(C.tab==='time')C.history=await Data.history()
+  if(C.tab==='league')C.jobs=(await Data.sandbox()).jobs.filter(j=>j.kind==='league')
+ }
  async function loadCore(){
   C.overview=await Data.lab()
   await titlesCatalog()
@@ -77,17 +86,39 @@
  function poll(){
   clearTimeout(C.timer)
   if(ui.current!=='core'||!C.overview?.running)return
-  C.timer=setTimeout(async()=>{if(ui.current!=='core')return;try{await loadCore();drawCore()}catch{}poll()},2000)
+  C.timer=setTimeout(async()=>{if(ui.current!=='core')return;try{await loadCore();if(!['time','league'].includes(C.tab))drawCore()}catch{}poll()},2000)
  }
  Screens.register('core',{
-  async open(){await loadCore();drawCore();poll()},
+  async open(){await loadCore();await loadTab().catch(e=>{C.error=e.message});drawCore();poll()},
   leave(){clearTimeout(C.timer)},
   async click(x,v){
    if(replayClick(x,v))return drawCore()
-   C.error=''
+   C.error='';C.message=''
    try{
     switch(x){
-     case 'tab':C.tab=v;C.bot=null;C.match=null;C.genOpen=false;break
+     case 'tab':C.tab=v;C.bot=null;C.match=null;C.genOpen=false;C.message='';await loadTab();break
+     case 'treeall':C.treeAll=!C.treeAll;break
+     case 'compare':{
+      C.cmpA=document.getElementById('cmpA').value;C.cmpB=document.getElementById('cmpB').value
+      C.cmp=C.cmpA===C.cmpB?null:await Data.compare(C.cmpA,C.cmpB)
+      if(!C.cmp)C.error='Выберите двух разных ботов';break
+     }
+     case 'cmpmatch':
+      await Data.sandboxJob({kind:'match',bots:[C.cmpA,C.cmpB],gamesPerPair:+document.getElementById('cmpGames').value,nodes:+document.getElementById('cmpNodes').value})
+      C.message='Матч поставлен в очередь Sandbox. Когда он закончится, нажмите «Сравнить» ещё раз — партии появятся в личных встречах.';break
+     case 'league':{
+      const challenger=document.getElementById('lgBot').value
+      const others=[...new Set(C.hall.alphas.map(a=>a.bot))].filter(id=>id!==challenger).slice(0,8)
+      await Data.sandboxJob({kind:'league',bots:[challenger,...others],gamesPerPair:+document.getElementById('lgGames').value,nodes:+document.getElementById('lgNodes').value})
+      C.message='Alpha League поставлена в очередь. Идёт в фоне, как задания Sandbox; нажмите «Обновить», чтобы увидеть ход.';await loadTab();break
+     }
+     case 'control':{
+      const n=id=>+document.getElementById(id).value
+      const settings={size:n('ecSize'),nodes:n('ecNodes'),lives:n('ecLives'),matchPairs:n('ecGames')/2,tiebreakPairs:n('ecTiebreak'),arenaTasks:n('ecTasks'),
+       arenaGames:n('ecArenaGames'),recoveryRounds:n('ecRounds'),recoverySwissMax:n('ecSwiss'),maxPlies:n('ecPlies'),arenaPlies:n('ecArenaPlies'),generations:n('ecCount')}
+      C.busy=true;drawCore()
+      await Data.labStart(settings);C.gen=null;await loadCore();C.busy=false;C.message='Запущено';break
+     }
      case 'gen':C.gen=v;C.tab='generations';C.genOpen=true;C.match=null;await loadCore();break
      case 'gens':C.genOpen=false;break
      case 'match':C.match=C.match===v?null:v;break
@@ -103,7 +134,7 @@
      }
      case 'resume':C.busy=true;drawCore();await Data.labStart({});await loadCore();C.busy=false;poll();break
      case 'pause':await Data.labPause();await loadCore();break
-     case 'refresh':await loadCore();break
+     case 'refresh':await loadCore();await loadTab();break
     }
    }catch(e){C.error=e.message;C.busy=false}
    drawCore();poll()
@@ -233,13 +264,127 @@
     (h.length?'<p>'+h.map(a=>chip(a)+' '+esc(nameOf(a.bot))).join('<br>')+'</p>':'<p><small>Не присуждён в '+esc(C.gen||'—')+'</small></p>')+'</div>'
   }).join('')+'</div>').join('')
  }
+ const demoOnly='<p class="lab-card">Нужна настоящая лаборатория (сервер Chess или сайт с WebAssembly). Сейчас показаны демо-данные.</p>'
+ const genLink=id=>b('gen-'+id,esc(id),'')
+ const botLink=(id,text)=>b('bot-'+id,esc(text||nameOf(id)),'')
+
+ // ---------- Hall of Fame + Legends (brief §10.4) ----------
+ function hallHtml(){
+  if(C.overview.demo)return demoOnly
+  const h=C.hall
+  if(!h)return '<p>Загрузка…</p>'
+  const row=e=>'<tr><td>'+genLink(e.generation)+'</td><td>'+botLink(e.bot,e.label)+'</td><td class="num">'+num(e.elo)+'</td><td>'+(e.active?'действующая':'историческая')+'</td></tr>'
+  let html='<p>Все, кто брал титулы. Исторический титул не значит действующий: действующие — только из последнего законченного поколения.</p>'
+  html+='<h2>Альфы поколений</h2>'+(h.alphas.length?'<table class="lab-table"><tr><th>Поколение</th><th>Альфа</th><th class="num">Elo</th><th>Статус</th></tr>'+h.alphas.map(row).join('')+'</table>':'<p>Пока нет: ни одно поколение не закончено.</p>')
+  html+='<h2>Legends</h2>'+(h.legends.length?'<div class="lab-grid">'+h.legends.map(e=>'<div class="lab-card"><h3>'+botLink(e.bot,e.label)+'</h3><small>Apex Sovereign · '+esc(e.generation)+'</small></div>').join('')+'</div>':
+   '<p class="lab-card">Легенды — обладатели титула Apex Sovereign. Пока их нет: этот титул не выдаётся, протокол его проверки ещё не утверждён (бриф §10.1).</p>')
+  const gens=[...new Set(h.titles.map(t=>t.generation))]
+  html+='<h2>Титулы навыков и комбинированные</h2>'+(gens.length?gens.map(g=>'<div class="lab-card"><h3>'+genLink(g)+'</h3>'+h.titles.filter(t=>t.generation===g).map(t=>chip({code:t.title,place:t.place,provisional:t.provisional,generation:t.generation})+' '+botLink(t.bot,t.label)).join('<br>')+'</div>').join(''):'<p>Пока нет.</p>')
+  return html
+ }
+
+ // ---------- Family Tree ----------
+ function treeHtml(){
+  if(C.overview.demo)return demoOnly
+  const t=C.tree
+  if(!t)return '<p>Загрузка…</p>'
+  const nodes=t.nodes.filter(n=>n.kind!=='sandbox'),byId=new Map(nodes.map(n=>[n.id,n])),kids=new Map()
+  for(const n of nodes)if(n.parent&&byId.has(n.parent)){if(!kids.has(n.parent))kids.set(n.parent,[]);kids.get(n.parent).push(n)}
+  const roots=nodes.filter(n=>!n.parent||!byId.has(n.parent))
+  const seen=new Set()
+  const item=n=>{
+   if(seen.has(n.id))return ''
+   seen.add(n.id)
+   const children=(kids.get(n.id)||[]).filter(c=>C.treeAll||c.lineAlive).sort((a,b)=>a.born-b.born||a.code.localeCompare(b.code,undefined,{numeric:true}))
+   const mark=n.alive?' <b>в '+esc(t.latest)+'</b>':n.lineAlive?'':' <small>ветка вымерла</small>'
+   const titles=n.titles.map(a=>chip({code:a.code,place:1,generation:a.generation})).join('')
+   const teachers=n.teachers.length?' <small>учителя: '+n.teachers.map(id=>esc(byId.get(id)?.label||id)).join(', ')+'</small>':''
+   return '<li>'+botLink(n.id,n.label)+' <small>'+esc(KIND_NAMES[n.kind]||n.kind)+(n.generations.length?' · '+n.generations.map(esc).join(', '):'')+'</small>'+mark+titles+teachers+
+    (children.length?'<ul>'+children.map(item).join('')+'</ul>':'')+'</li>'
+  }
+  return '<p>Кто от кого произошёл: родитель — стрелка вниз, учителя — подписью. Вымершая ветка — у бота нет потомков в последнем поколении ('+esc(t.latest||'—')+').</p>'+
+   b('treeall',C.treeAll?'Скрыть вымершие ветки':'Показать и вымершие ветки')+'<ul class="tree">'+roots.map(item).join('')+'</ul>'
+ }
+
+ // ---------- Time Machine ----------
+ function geneName(g){
+  const def=GENES.find(x=>x[0]===g.key)
+  return def?def[1]+(g.index!=null&&def[2]?' · '+def[2][g.index]:''):g.path
+ }
+ function timeHtml(){
+  if(C.overview.demo)return demoOnly
+  const h=C.history
+  if(!h)return '<p>Загрузка…</p>'
+  let html='<h2>Поколения во времени</h2><p><small>Elo внутренний: у разных поколений общий только якорь GENESIS-000 = 1500, поэтому сравнивайте осторожно.</small></p>'
+  html+=h.generations.length?'<table class="lab-table"><tr><th>Поколение</th><th class="num">Ботов</th><th class="num">Партий в матче</th><th>Альфа</th><th class="num">Elo Альфы</th><th class="num">Средний Elo</th><th>Матчи: партиями / тай-брейк / посев</th><th>Лучшие навыки</th></tr>'+
+   h.generations.map(g=>'<tr><td>'+genLink(g.id)+(g.status!=='finished'?' <small>'+esc(st(g.status))+'</small>':'')+'</td><td class="num">'+g.size+'</td><td class="num">'+2*g.matchPairs+'</td><td>'+(g.champion?botLink(g.champion,g.championLabel):'—')+'</td><td class="num">'+num(g.championElo)+'</td><td class="num">'+num(g.meanElo)+'</td><td>'+
+    (g.decidedBy.games||0)+' / '+(g.decidedBy.tiebreak||0)+' / '+(g.decidedBy.seed||0)+'</td><td><small>'+Object.entries(g.bestSkills).map(([k,v])=>esc(SKILL_NAMES[k]||k)+': '+esc(v.label)+' '+num(v.score)).join('<br>')+'</small></td></tr>').join('')+'</table>':'<p>Поколений ещё нет.</p>'
+  const all=(C.bots||[]).slice().sort((a,b)=>(a.code||'').localeCompare(b.code||'',undefined,{numeric:true}))
+  const options=sel=>all.map(x=>'<option value="'+esc(x.id)+'"'+(x.id===sel?' selected':'')+'>'+esc(x.label||x.name)+'</option>').join('')
+  const champs=h.generations.filter(g=>g.champion).map(g=>g.champion)
+  html+='<h2>Сравнить двух ботов</h2><div class="lab-card"><label>Бот A <select id="cmpA">'+options(C.cmpA||champs.at(-1)||'genesis-000')+'</select></label> '+
+   '<label>Бот B <select id="cmpB">'+options(C.cmpB||champs.at(-2)||'genesis-000')+'</select></label> '+b('compare','Сравнить','primary')+'</div>'
+  const c=C.cmp
+  if(!c)return html
+  const card=x=>'<div class="lab-card"><h3>'+botLink(x.id,x.label)+'</h3><small>'+esc(KIND_NAMES[x.kind]||x.kind)+(x.generation?.born?' · рождён '+esc(x.generation.born):'')+(x.generation?.active?' · последнее поколение '+esc(x.generation.active):'')+'</small>'+
+   (x.elo?'<p>Elo '+num(x.elo.value)+' <small>['+num(x.elo.interval[0])+'–'+num(x.elo.interval[1])+'] в '+esc(x.generation.active)+'</small></p>':'')+'<div>'+(x.titles||[]).map(chip).join('')+'</div>'+
+   ((x.skills||[]).length?'<p><small>'+x.skills.map(s=>esc(SKILL_NAMES[s.code]||s.code)+' '+num(s.score)).join(' · ')+'</small></p>':'')+'</div>'
+  const hh=c.headToHead
+  html+='<div class="lab-grid">'+card(c.a)+card(c.b)+'</div>'
+  html+='<h3>Гены, которые отличаются ('+c.genes.length+' из 30)</h3>'+(c.genes.length?'<table class="lab-table"><tr><th>Ген</th><th class="num">'+esc(c.a.code||'A')+'</th><th class="num">'+esc(c.b.code||'B')+'</th></tr>'+c.genes.map(g=>'<tr><td>'+esc(geneName(g))+'</td><td class="num">'+g.a+'</td><td class="num">'+g.b+'</td></tr>').join('')+'</table>':'<p>Гены одинаковые.</p>')
+  html+='<h3>Личные встречи</h3>'+(hh.games.length?'<p>'+esc(c.a.label)+' <b>'+num(hh.points[0],1)+' : '+num(hh.points[1],1)+'</b> '+esc(c.b.label)+' <small>('+hh.games.length+' партий, Evolution Core и Sandbox)</small></p><div class="row">'+hh.games.map((g,i)=>b('game-'+g.id,(i+1)+': '+esc(g.result))).join('')+'</div>':'<p>Друг с другом ещё не играли.</p>')
+  html+='<div class="lab-card"><h3>Сыграть матч сейчас</h3><p><small>Равные условия для обоих: одинаковые дебюты и лимит узлов. Идёт в Sandbox — на рейтинг, места и титулы не влияет.</small></p>'+
+   '<label>Партий <select id="cmpGames"><option>4</option><option selected>10</option><option>20</option></select></label> <label>Узлов на ход <input id="cmpNodes" type="number" min="500" max="50000" step="500" value="5000"></label> '+b('cmpmatch','Запустить матч','primary')+'</div>'
+  return html
+ }
+
+ // ---------- Alpha League (brief §10.3) ----------
+ function leagueHtml(){
+  if(C.overview.demo)return demoOnly
+  const h=C.hall
+  if(!h)return '<p>Загрузка…</p>'
+  const alphas=[];for(const a of h.alphas)if(!alphas.some(x=>x.bot===a.bot))alphas.push(a)
+  let html='<p>Alpha League — Альфа против прежних Альф (до 8), одинаковые лимиты и дебюты. Пока это проверка для владельца: титул Absolute Alpha не выдаётся, протокол ещё не утверждён (бриф §10.3). На места и титулы поколений не влияет.</p>'
+  html+='<h2>Альфы</h2>'+(alphas.length?'<table class="lab-table"><tr><th>Бот</th><th>Альфа в</th></tr>'+alphas.map(a=>'<tr><td>'+botLink(a.bot,a.label)+'</td><td>'+h.alphas.filter(x=>x.bot===a.bot).map(x=>genLink(x.generation)).join(', ')+'</td></tr>').join('')+'</table>':'<p>Пока нет ни одной Альфы.</p>')
+  if(alphas.length<2)html+='<p class="lab-card">Для лиги нужны минимум две разные Альфы (разные боты). Сейчас: '+alphas.length+'. Проведите ещё поколения.</p>'
+  else html+='<div class="lab-card"><h3>Провести Alpha League</h3><label>Претендент <select id="lgBot">'+alphas.map(a=>'<option value="'+esc(a.bot)+'">'+esc(a.label)+'</option>').join('')+'</select></label> '+
+   '<label>Партий с каждой Альфой <select id="lgGames"><option>4</option><option>10</option><option selected>20</option></select></label> <label>Узлов на ход <input id="lgNodes" type="number" min="500" max="50000" step="500" value="5000"></label> '+b('league','Запустить','primary')+
+   '<p><small>По брифу: 20 партий с каждой из 8 прежних Альф = 160 партий. 20 партий — первичная проверка, не доказательство небольшого превосходства.</small></p></div>'
+  const jobs=C.jobs||[]
+  html+='<h2>Проведённые лиги</h2>'+(jobs.length?jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+esc(nameOf(j.bots[0]))+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий с каждой · '+j.nodes+' узлов на ход</small>'+
+   (j.status==='running'?'<div class="progress"><span style="width:'+Math.round(100*j.progress.done/Math.max(1,j.progress.total))+'%"></span></div>':'')+
+   '<table class="lab-table"><tr><th>Соперник</th><th class="num">Претендент</th><th class="num">Соперник</th></tr>'+j.pairs.map(p=>'<tr><td>'+esc(nameOf(p.b))+'</td><td class="num">'+num(p.points[0],1)+'</td><td class="num">'+num(p.points[1],1)+'</td></tr>').join('')+'</table></div>').join(''):'<p>Ещё не проводились.</p>')
+  return html
+ }
+
+ // ---------- Evolution Control (owner) ----------
+ function controlHtml(){
+  const o=C.overview
+  if(o.demo)return demoOnly
+  const d=o.defaults,last=o.generations.at(-1)
+  const field=(id,label,min,max,value,step=1)=>'<label>'+label+' <input id="'+id+'" type="number" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'"></label>'
+  let html='<div class="lab-card"><h3>Состояние</h3><p>'+(o.running?'Идёт '+esc(last.id)+(o.pausing?' · ставится на паузу':'')+(o.series?' · потом ещё '+o.series+' пок.':''):last&&last.status!=='finished'?esc(last.id)+' на паузе':'Ничего не идёт')+'</p>'+
+   '<p><small>Поколений: '+o.generations.length+' · ботов: '+(C.bots||[]).length+' · задач для арен: '+o.puzzles+' · потоков: '+o.threads+' · '+(Backend.current()==='local'?'лаборатория хранится в этом браузере (очистка данных сайта её удалит)':'лаборатория хранится на сервере')+'</small></p>'+
+   (o.running?b('pause','Пауза (и отменить серию)'):last&&last.status!=='finished'?b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':''):'')+'</div>'
+  if(o.running||(last&&last.status!=='finished'))return html+'<p>Новые настройки — когда текущее поколение закончится или его продолжат.</p>'
+  html+='<div class="lab-card"><h3>Следующее поколение</h3><div class="genes">'+
+   field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+field('ecNodes','Узлов на ход',500,100000,d.nodes,500)+
+   '<label>Жизней <select id="ecLives"><option'+(d.lives===3?' selected':'')+'>3</option><option'+(d.lives===4?' selected':'')+'>4</option></select></label>'+
+   '<label>Партий в матче <select id="ecGames">'+[2,4,6,8,10].map(n=>'<option'+(n===2*d.matchPairs?' selected':'')+'>'+n+'</option>').join('')+'</select></label>'+
+   field('ecTiebreak','Пар тай-брейка',0,5,d.tiebreakPairs)+field('ecPlies','Лимит партии, полуходов',60,600,d.maxPlies,10)+
+   field('ecTasks','Задач на арену',4,100,d.arenaTasks)+field('ecArenaGames','Партий на арену',2,40,d.arenaGames)+field('ecArenaPlies','Лимит партии арены',20,300,d.arenaPlies,10)+
+   field('ecRounds','Туров швейцарки Recovery',1,9,d.recoveryRounds)+field('ecSwiss','Мест в швейцарке Recovery',2,64,d.recoverySwissMax)+
+   '</div><p><small>Значения вне пределов лаборатория сама поправит до ближайших допустимых. Серия идёт, пока не закончится или пока не нажата «Пауза».</small></p>'+b('control','Запустить','primary',C.busy?'disabled':'')+'</div>'
+  return html
+ }
+
  function drawCore(){
   if(ui.current!=='core'||!ui.root)return
-  const tabs=[['live','Evolution Live'],['generations','Поколения'],['bots','Боты'],['skills','Skill Arenas'],['titles','Титулы']]
-  const body={live:liveHtml,generations:generationsHtml,bots:botsHtml,skills:skillsHtml,titles:titlesHtml}[C.tab]()
+  const tabs=[['live','Evolution Live'],['generations','Поколения'],['bots','Боты'],['skills','Skill Arenas'],['titles','Титулы'],['hall','Hall of Fame'],['tree','Родословная'],['time','Машина времени'],['league','Alpha League'],['control','Управление']]
+  const body={live:liveHtml,generations:generationsHtml,bots:botsHtml,skills:skillsHtml,titles:titlesHtml,hall:hallHtml,tree:treeHtml,time:timeHtml,league:leagueHtml,control:controlHtml}[C.tab]()
   ui.root.innerHTML='<div class="screen core"><div class="screen-head"><h1>Evolution Core</h1>'+demoMark(C.overview?.demo)+'<div class="stats">'+(C.gen?'<span>Поколение '+esc(C.gen)+'</span>':'')+b('refresh','Обновить')+'</div></div>'+
    '<div class="lab-tabs">'+tabs.map(([k,l])=>b('tab-'+k,l,'option'+(C.tab===k?' on':''))).join('')+'</div>'+
-   (C.error?'<p class="error" role="alert">'+esc(C.error)+'</p>':'')+replayHtml()+body+
+   (C.error?'<p class="error" role="alert">'+esc(C.error)+'</p>':'')+(C.message?'<p role="status">'+esc(C.message)+'</p>':'')+replayHtml()+body+
    '<p><small>Боты пока различаются генами оценки позиции (до нейросети, этап 6). Elo — внутренний, якорь GENESIS-000 = 1500.</small></p></div>'
  }
 
@@ -308,7 +453,7 @@
  function jobsHtml(){
   const nameOfBot=id=>{const x=S.bots.find(x=>x.id===id);return x?.label||x?.name||id}
   if(!S.data.jobs.length)return '<p>Заданий ещё не было.</p>'
-  return S.data.jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+(j.kind==='match'?'матч':'турнир')+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий на пару · '+j.nodes+' узлов на ход · обучение: '+(j.trainingAllowed?'разрешено для проверки':'выключено')+'</small>'+
+  return S.data.jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+({match:'матч',tournament:'турнир',league:'Alpha League'}[j.kind]||j.kind)+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий на пару · '+j.nodes+' узлов на ход · обучение: '+(j.trainingAllowed?'разрешено для проверки':'выключено')+'</small>'+
    (j.status==='running'?'<div class="progress"><span style="width:'+Math.round(100*j.progress.done/Math.max(1,j.progress.total))+'%"></span></div>':'')+
    '<table class="lab-table"><tr><th>Бот</th><th class="num">Очки</th><th class="num">Партий</th></tr>'+j.table.map(r=>'<tr><td>'+esc(r.name)+'</td><td class="num">'+num(r.points,1)+'</td><td class="num">'+r.games+'</td></tr>').join('')+'</table>'+
    j.pairs.map(p=>'<div class="row"><small>'+esc(nameOfBot(p.a))+' '+num(p.points[0],1)+' : '+num(p.points[1],1)+' '+esc(nameOfBot(p.b))+'</small>'+p.games.map((g,i)=>b('game-'+g,String(i+1))).join('')+'</div>').join('')+'</div>').join('')

@@ -129,12 +129,29 @@ names:{id:имя}, losses:{id:число}, matches:[матч], champion}`:
 `await Data.game(id)` → `{white, black, whiteName, blackName, context, start, prelude:[UCI], moves:[UCI], result, reason}` —
 для просмотра партии: позиция `start`, затем `prelude` (дебют или первый ход задачи), затем `moves`.
 
-Управление (только владелец, с сервера): `Data.labStart({size, nodes, lives})`, `Data.labPause()`.
+Управление (владелец; на сайте без сервера — сам посетитель в своём браузере):
+`Data.labStart({size?, nodes?, lives?, matchPairs?, tiebreakPairs?, arenaTasks?, arenaGames?, recoveryRounds?,
+recoverySwissMax?, maxPlies?, arenaPlies?, generations?})` — `generations` 1–20: столько поколений подряд;
+`Data.labPause()` (отменяет и серию). `Data.lab()` → `series` — сколько поколений серии ещё впереди.
 
-Sandbox (только сервер): `Data.sandbox()`, `Data.sandboxBot({parent, name, genes})`,
-`Data.sandboxJob({kind, bots, gamesPerPair, nodes})`, `Data.sandboxStop()`, `Data.sandboxSettings({trainingAllowed})`.
+Sandbox: `Data.sandbox()`, `Data.sandboxBot({parent, name, genes})`,
+`Data.sandboxJob({kind, bots, gamesPerPair, nodes})` (`kind`: `match` | `tournament` | `league` — Alpha League: первый бот
+против каждого из остальных, 2–9 ботов, чётное 2–20 партий), `Data.sandboxStop()`, `Data.sandboxSettings({trainingAllowed})`.
 Ошибки — исключение с текстом от сервера (по-русски, можно показывать).
 
+История (без демо-данных; у пустой лаборатории — пустые списки):
+- `await Data.hall()` → `{alphas, titles, legends}` — Hall of Fame; запись =
+  `{generation, bot, label, title, place, provisional, value, active, elo}`; `alphas` — главные чемпионы поколений,
+  новые первыми; `legends` — обладатели Apex Sovereign (пока всегда пусто: титул не выдаётся).
+- `await Data.tree()` → `{latest, nodes:[{id, label, code, kind, born, parent, teachers, generations:[G…],
+  titles:[{code, generation}] (места I), alive, lineAlive}]}` — родословная; `alive` — играет в последнем поколении,
+  `lineAlive: false` — вымершая ветка.
+- `await Data.history()` → `{generations:[{id, status, size, matchPairs, nodes, champion, championLabel, championElo,
+  meanElo, maxElo, matches, games, decidedBy:{games, tiebreak, seed}, bestSkills:{навык:{bot, label, score}}, startedAt,
+  finishedAt}]}` — поколения рядом (Машина времени). Elo разных поколений сравнимо только через якорь GENESIS-000.
+- `await Data.compare(a, b)` → `{a, b, genes:[{path, key, index, group, a, b}], headToHead:{points:[a, b],
+  games:[{id, white, black, result, context}]}}` — два бота рядом: карточки (как `Data.bot`, без генов), гены, которые
+  отличаются, все их партии друг с другом (Evolution Core и Sandbox).
+
 ## Позже (форматы появятся на своих этапах)
-Трансляция партий (WebSocket), Hall of Fame, родословная (`nodes` и `edges` с `kind: parent|teacher`),
-Time Machine, аккаунты и рейтинг с людьми.
+Трансляция партий (WebSocket), аккаунты и рейтинг с людьми, закрепление моделей в Hall of Fame (pin).

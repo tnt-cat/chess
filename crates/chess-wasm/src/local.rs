@@ -6,7 +6,11 @@
 //! - `clock\n<ms since 1970>` — the current time (Rust has no clock in the browser);
 //! - `lab_open\n{"files":{name:text}, "puzzles":{name:text}, "evals"?:{name:text}}` — opens Evolution Core and Sandbox
 //!   from the files saved in IndexedDB and the puzzle set;
-//! - `lab_tick\n<units>` → `{"busy"}` — runs a little of the generation or Sandbox queue;
+//! - `lab_tick\n<units>` → `{"busy", "jobs":[[key, job]…], "done":{kind: n}}` — runs a little of the generation or
+//!   Sandbox queue; with helpers, `jobs` are games and puzzles for them, `done` counts finished units;
+//! - `lab_helpers\n<n>` — `n` helper workers play the games (0 or 1: none, the lab plays itself);
+//! - `lab_answer\n[[key, result]…]` → `{"taken"}` — the helpers' results;
+//! - `job_run\n<job>` → `{"result"}` — a helper plays one job (no lab needed);
 //! - `lab_changed` → `{"files":[[name, text]…]}` — files to save to IndexedDB;
 //! - `api\n<METHOD>\n<path>\n<JSON body>` → `{"status", "body"}` — `/api/ready`, `/api/move`,
 //!   `/api/analyse`, `/api/lab…`, `/api/sandbox…` as described in docs/api/.
@@ -32,6 +36,7 @@ use chess_evolution::api;
 use chess_evolution::arenas;
 use chess_evolution::clock;
 use chess_evolution::lab::Lab;
+use chess_evolution::remote;
 use chess_evolution::store::MemoryStore;
 
 /// Same as the server.
@@ -39,6 +44,10 @@ const MAX_API_PLIES: usize = 1200;
 const MAX_API_BYTES: usize = api::MAX_BODY + 1024;
 /// Saved lab files and puzzles; a long-used lab grows with its generations.
 const MAX_OPEN_BYTES: usize = 512 * 1024 * 1024;
+/// Helpers' answers of one round (up to 32 helpers × 3 jobs, each answer at most remote::MAX_RESULT_BYTES).
+const MAX_ANSWER_BYTES: usize = 100 * remote::MAX_RESULT_BYTES;
+/// One job: a position and a few moves, two sets of genes.
+const MAX_JOB_BYTES: usize = 16 * 1024;
 /// Our engine's review: nodes per position.
 pub const ANALYSIS_NODES: u64 = 150_000;
 
@@ -60,7 +69,39 @@ pub fn dispatch(command: &str, body: &str) -> Option<Result<String, Error>> {
         "lab_open" => open(body),
         "lab_tick" => {
             let units = body.trim().parse::<usize>().unwrap_or(1).clamp(1, 64);
-            Ok(json!({"ok": true, "busy": lab().is_some_and(|lab| lab.tick(units))}))
+            Ok(match lab() {
+                Some(lab) => {
+                    let busy = lab.tick(units);
+                    json!({"ok": true, "busy": busy, "jobs": lab.take_jobs(), "done": lab.take_done()})
+                }
+                None => json!({"ok": true, "busy": false, "jobs": [], "done": {}}),
+            })
+        }
+        "lab_helpers" => {
+            let n = body.trim().parse::<usize>().unwrap_or(0);
+            if let Some(lab) = lab() {
+                lab.set_helpers(n);
+            }
+            Ok(json!({"ok": true}))
+        }
+        "lab_answer" => {
+            if body.len() > MAX_ANSWER_BYTES {
+                return Some(Err(Error::new("answer is too large")));
+            }
+            let results: Vec<(String, Value)> = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(_) => return Some(Err(Error::new("bad answer"))),
+            };
+            Ok(json!({"ok": true, "taken": lab().map(|lab| lab.answer_jobs(results)).unwrap_or(0)}))
+        }
+        "job_run" => {
+            if body.len() > MAX_JOB_BYTES {
+                return Some(Err(Error::new("job is too large")));
+            }
+            match serde_json::from_str::<remote::Job>(body) {
+                Ok(job) => Ok(json!({"ok": true, "result": job.run(&AtomicBool::new(false))})),
+                Err(_) => Err(Error::new("bad job")),
+            }
         }
         "lab_changed" => {
             let files = LAB.with(|l| l.borrow().as_ref().map(|(_, store)| store.take_changed())).unwrap_or_default();
@@ -300,6 +341,17 @@ mod tests {
         let overview = call("api\nGET\n/api/lab\n");
         assert_eq!(overview["body"]["running"], true);
         assert_eq!(overview["body"]["generations"][0]["id"], "G1");
+        // Helpers: the tick hands out games, a helper plays one, the answer is taken.
+        assert_eq!(call("lab_helpers\n2")["ok"], true);
+        let tick = call("lab_tick\n1");
+        let jobs = tick["jobs"].as_array().unwrap();
+        assert!(!jobs.is_empty(), "{tick}");
+        let played = call(&format!("job_run\n{}", jobs[0][1]));
+        assert!(played["result"]["moves"].is_array(), "{played}");
+        let answer = call(&format!("lab_answer\n{}", json!([[jobs[0][0], played["result"]]])));
+        assert_eq!(answer["taken"], 1);
+        assert!(call("job_run\n{\"kind\":\"game\"}")["error"].is_string());
+        assert!(call("lab_answer\nnope")["error"].is_string());
         assert_eq!(call("api\nPOST\n/api/lab/pause\n{}")["status"], 200);
         assert_eq!(call("lab_tick\n1")["busy"], false);
         assert!(call(&format!("lab_open\n{}", "x".repeat(10)))["error"].is_string());

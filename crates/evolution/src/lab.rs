@@ -31,6 +31,7 @@ use crate::genes::{Genes, GROUPS};
 use crate::names::{base_word, clean_name, fresh_name, slug};
 use crate::openings;
 use crate::play::{play_game, solve_puzzle, GameRecord};
+use crate::remote::{self, Lookup, Remote};
 use crate::rng::Rng;
 use crate::store::{DirStore, Store};
 use crate::titles::{self, Award, SkillScore};
@@ -298,6 +299,10 @@ pub struct Lab {
     last_save: AtomicU64,
     /// Generations still to start after the current one finishes (Evolution Control: «N подряд»).
     more: AtomicU32,
+    /// Browser: games and puzzles handed to helper workers (other processor cores).
+    remote: Mutex<Remote>,
+    /// Units finished since the last `take_done`, by kind: match, arena, sandbox (device statistics).
+    done: Mutex<BTreeMap<&'static str, u64>>,
 }
 
 #[derive(Debug)]
@@ -377,6 +382,8 @@ impl Lab {
             puzzles,
             threads: threads.clamp(1, 16),
             inline: threads == 0,
+            remote: Mutex::new(Remote::default()),
+            done: Mutex::new(BTreeMap::new()),
             budget: AtomicUsize::new(usize::MAX),
             yielded: AtomicBool::new(false),
             state: Mutex::new(state),
@@ -481,6 +488,82 @@ impl Lab {
     pub fn pause(&self) {
         self.more.store(0, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        self.remote().clear();
+    }
+
+    fn remote(&self) -> MutexGuard<'_, Remote> {
+        self.remote.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Browser: `n` helper workers play the games (0 or 1: the lab plays itself, one unit per tick).
+    /// A change forgets the games handed out (the page starts new helpers).
+    pub fn set_helpers(&self, n: usize) {
+        let mut r = self.remote();
+        let n = if self.inline && n > 1 { n.min(32) } else { 0 };
+        if r.helpers != n {
+            r.clear();
+            r.helpers = n;
+        }
+    }
+
+    fn count(&self, kind: &'static str) {
+        *self.done.lock().unwrap_or_else(|e| e.into_inner()).entry(kind).or_default() += 1;
+    }
+
+    /// Jobs for the helpers (each stays in flight until answered).
+    pub fn take_jobs(&self) -> Vec<(String, remote::Job)> {
+        self.remote().take()
+    }
+
+    /// Helpers' answers; returns how many were taken.
+    pub fn answer_jobs(&self, results: Vec<(String, Value)>) -> usize {
+        let kinds = self.remote().answer(results);
+        for kind in &kinds {
+            self.count(kind);
+        }
+        kinds.len()
+    }
+
+    /// Finished since the last call, by kind: game, task (arena puzzle), match, arena, sandbox.
+    pub fn take_done(&self) -> BTreeMap<&'static str, u64> {
+        std::mem::take(&mut *self.done.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// One game: played here, or by a helper (None while it is being played, as when stopped).
+    #[allow(clippy::too_many_arguments)]
+    fn play(&self, start: &str, prelude: &[String], white: &Arc<Evaluator>, black: &Arc<Evaluator>, nodes: u64, max_plies: usize, stop: &AtomicBool) -> Option<GameRecord> {
+        let lookup = self.remote().lookup(|| remote::Job::game(start, prelude, white, black, nodes, max_plies));
+        match lookup {
+            Lookup::Local => {
+                let record = play_game(start, prelude, white, black, nodes, max_plies, stop);
+                if record.is_some() {
+                    self.count("game");
+                }
+                record
+            }
+            Lookup::Pending => None,
+            Lookup::Done(v) => serde_json::from_value(v).ok().flatten(),
+        }
+    }
+
+    fn puzzle(&self, fen: &str, line: &[String], eval: &Arc<Evaluator>, nodes: u64, stop: &AtomicBool) -> Option<bool> {
+        let lookup = self.remote().lookup(|| remote::Job::puzzle(fen, line, eval, nodes));
+        match lookup {
+            Lookup::Local => {
+                let solved = solve_puzzle(fen, line, eval, nodes, stop);
+                if solved.is_some() {
+                    self.count("task");
+                }
+                solved
+            }
+            Lookup::Pending => None,
+            Lookup::Done(v) => v.as_bool(),
+        }
+    }
+
+    /// A game is with a helper: go on asking for the other independent games of the unit.
+    fn waiting_for_helpers(&self, stop: &AtomicBool) -> bool {
+        !stop.load(Ordering::SeqCst) && self.remote().waiting() > 0
     }
 
     /// Starts (or continues) and then runs `count` − 1 more generations with the same settings,
@@ -518,6 +601,7 @@ impl Lab {
                 self.sandbox_running.store(false, Ordering::SeqCst);
             }
         }
+        self.remote().end_tick();
         self.is_running() || self.sandbox_is_running()
     }
 
@@ -713,20 +797,40 @@ impl Lab {
     }
 
     /// Runs `units` on worker threads; `record` gets each finished one. Returns false if stopped.
-    fn parallel<T: Sync, R: Send>(&self, units: &[T], stop: &AtomicBool, work: impl Fn(&T) -> Option<R> + Sync, record: impl Fn(&T, R) + Sync) -> bool {
+    /// `kind` counts finished units for the device statistics. With helpers (browser), a tick goes
+    /// through the units, finishes those whose games are played and asks for the next games of
+    /// the others; it yields when enough games are asked for.
+    fn parallel<T: Sync, R: Send>(&self, kind: &'static str, units: &[T], stop: &AtomicBool, work: impl Fn(&T) -> Option<R> + Sync, record: impl Fn(&T, R) + Sync) -> bool {
+        let record = |unit: &T, result: R| {
+            record(unit, result);
+            self.count(kind);
+        };
         if self.inline {
+            let helpers = self.remote().helpers;
             for unit in units {
                 if stop.load(Ordering::SeqCst) {
                     return false;
                 }
-                if self.budget.load(Ordering::SeqCst) == 0 {
-                    self.yielded.store(true, Ordering::SeqCst);
-                    return false;
+                if helpers > 0 {
+                    // Enough asked for to keep every helper busy, and some in reserve.
+                    if self.remote().waiting() >= helpers * 3 {
+                        self.yielded.store(true, Ordering::SeqCst);
+                        return false;
+                    }
+                } else {
+                    if self.budget.load(Ordering::SeqCst) == 0 {
+                        self.yielded.store(true, Ordering::SeqCst);
+                        return false;
+                    }
+                    self.budget.fetch_sub(1, Ordering::SeqCst);
                 }
-                self.budget.fetch_sub(1, Ordering::SeqCst);
                 if let Some(result) = work(unit) {
                     record(unit, result);
                 }
+            }
+            if helpers > 0 && self.remote().waiting() > 0 {
+                self.yielded.store(true, Ordering::SeqCst);
+                return false;
             }
             return !stop.load(Ordering::SeqCst);
         }
@@ -812,13 +916,24 @@ impl Lab {
         let mut points = [0.0; 2];
         let first = (Rng::derive(opening_seed, m.id.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) % openings::OPENINGS.len() as u64) as usize;
         let pairs = settings.match_pairs.max(1) as usize;
+        // With helpers the main games are asked for together; tie-breaks need their score.
+        let mut pending = false;
         for pair in 0..pairs + settings.tiebreak_pairs as usize {
+            if pair >= pairs && pending {
+                return None;
+            }
             if pair >= pairs && points[0] != points[1] {
                 break;
             }
             let opening = openings::moves(first + pair);
             for (white, black) in [(&m.a, &m.b), (&m.b, &m.a)] {
-                let record = play_game("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop)?;
+                let Some(record) = self.play("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop) else {
+                    if self.waiting_for_helpers(stop) {
+                        pending = true;
+                        continue;
+                    }
+                    return None;
+                };
                 let w = record.white_points();
                 if white == &m.a {
                     points[0] += w;
@@ -835,6 +950,9 @@ impl Lab {
                     record,
                 });
             }
+        }
+        if pending {
+            return None;
         }
         let (winner, decided_by) = if points[0] != points[1] {
             (if points[0] > points[1] { m.a.clone() } else { m.b.clone() }, if games.len() > 2 * pairs { "tiebreak" } else { "games" })
@@ -899,6 +1017,7 @@ impl Lab {
         };
         let evals = self.evaluators(&participants);
         self.parallel(
+            "match",
             &planned,
             &self.stop,
             |m| self.play_match("", m, &participants, &evals, &settings, seed, &self.stop),
@@ -945,17 +1064,18 @@ impl Lab {
         };
         let evals = self.evaluators(&participants);
         let finished = self.parallel(
+            "arena",
             &units,
             &self.stop,
             |u| match u.mode {
-                Mode::Tasks => solve_puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop)
+                Mode::Tasks => self.puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop)
                     .map(|ok| (if ok { 1.0 } else { 0.0 }, None)),
                 Mode::Games => {
                     // A puzzle starts after the opponent's first move; an evaluated position starts as it is.
                     let prelude: Vec<String> = u.puzzle.moves.first().cloned().into_iter().collect();
                     let solver_white = chess_core::Game::from_uci(&u.puzzle.fen, &prelude).ok()?.current().side() == chess_core::Color::White;
                     let (w, b) = if solver_white { (&evals[&u.bot], &evals[GENESIS]) } else { (&evals[GENESIS], &evals[&u.bot]) };
-                    let record = play_game(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
+                    let record = self.play(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
                     let points = if solver_white { record.white_points() } else { 1.0 - record.white_points() };
                     let (white, black) = if solver_white { (u.bot.clone(), GENESIS.to_string()) } else { (GENESIS.to_string(), u.bot.clone()) };
                     Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · {} {}", u.skill, if u.puzzle.moves.is_empty() { "позиция" } else { "задача" }, u.puzzle.id), record })))
@@ -1079,6 +1199,7 @@ impl Lab {
         // 2. Each new version against its original (gain).
         let todo: Vec<RecoveryEntry> = recovery.iter().filter(|r| r.vs_original.is_none()).cloned().collect();
         let ok = self.parallel(
+            "match",
             &todo,
             &self.stop,
             |r| {
@@ -1156,6 +1277,7 @@ impl Lab {
             };
             let no_tiebreak = Settings { tiebreak_pairs: 0, ..settings.clone() };
             self.parallel(
+                "match",
                 &planned,
                 &self.stop,
                 |m| self.play_match("Recovery · ", m, &[], &evals, &no_tiebreak, seed, &self.stop),
@@ -1337,15 +1459,23 @@ impl Lab {
             let settings = Settings { nodes: job.nodes, ..Settings::default() };
             let stop = &self.sandbox_stop;
             let finished = self.parallel(
+                "sandbox",
                 &pairs,
                 stop,
                 |(a, b)| {
                     let mut games = Vec::new();
                     let mut points = [0.0; 2];
+                    let mut pending = false;
                     for k in 0..job.games_per_pair as usize {
                         let opening = openings::moves(k / 2);
                         let (white, black) = if k % 2 == 0 { (a, b) } else { (b, a) };
-                        let record = play_game("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop)?;
+                        let Some(record) = self.play("startpos", &opening, &evals[white], &evals[black], settings.nodes, settings.max_plies, stop) else {
+                            if self.waiting_for_helpers(stop) {
+                                pending = true;
+                                continue;
+                            }
+                            return None;
+                        };
                         let w = record.white_points();
                         if white == a {
                             points[0] += w;
@@ -1362,7 +1492,7 @@ impl Lab {
                             record,
                         });
                     }
-                    Some((games, points))
+                    (!pending).then_some((games, points))
                 },
                 |(a, b), (games, points)| {
                     let mut s = self.lock();
@@ -1883,6 +2013,64 @@ mod tests {
 
     /// The browser way: memory store, no threads, work only inside small ticks; reopened
     /// from the saved files in the middle, as after closing the page.
+    #[test]
+    fn helpers_play_a_generation_and_a_sandbox_job_as_the_lab_would() {
+        use crate::store::MemoryStore;
+        let lab = Lab::open_with(Arc::new(MemoryStore::default()), arenas::load_puzzles(&puzzles_dir()), 0).unwrap();
+        lab.set_helpers(3);
+        lab.start(Some(Settings { size: 4, ..tiny() })).unwrap();
+        let stop = AtomicBool::new(false);
+        // The page's loop: take the jobs, let "helpers" play them (answers in any order), tick again.
+        // Returns the games played and the most asked for at once.
+        fn drive(lab: &Arc<Lab>, stop: &AtomicBool) -> (usize, usize) {
+            let (mut rounds, mut played, mut most) = (0, 0, 0);
+            while lab.tick(1) {
+                let jobs = lab.take_jobs();
+                most = most.max(jobs.len());
+                played += jobs.len();
+                let answers: Vec<(String, Value)> = jobs.iter().rev().map(|(k, j)| (k.clone(), j.run(stop))).collect();
+                assert_eq!(lab.answer_jobs(answers), jobs.len());
+                rounds += 1;
+                assert!(rounds < 5000, "a tiny generation ends");
+            }
+            (played, most)
+        }
+        let (_, most) = drive(&lab, &stop);
+        let g1 = lab.generation("G1").unwrap();
+        assert_eq!(g1["summary"]["status"], "finished", "{}", g1["log"]);
+        assert!(most > 3, "several games asked for at once: {most}");
+        let done = lab.take_done();
+        assert!(done["match"] >= 3 && done["arena"] > 0 && done["game"] >= 12, "{done:?}");
+        // Every game of the main tournament is the one the lab plays itself.
+        {
+            let s = lab.lock();
+            let g = &s.generations[0];
+            let ids: HashSet<&String> = g.matches.iter().flat_map(|m| m.games.iter()).collect();
+            let games: Vec<&GameEntry> = g.games.iter().filter(|x| ids.contains(&x.id)).collect();
+            assert!(games.len() >= 12);
+            let eval = |id: &str| Arc::new(Evaluator::new(s.bots[id].genes.weights()));
+            for x in games.iter().take(6) {
+                let again = play_game(&x.record.start, &x.record.prelude, &eval(&x.white), &eval(&x.black), g.settings.nodes, g.settings.max_plies, &stop).unwrap();
+                assert_eq!(again, x.record, "{}", x.context);
+            }
+        }
+        // Sandbox: the games of a pair are asked for together.
+        let a = lab.create_sandbox_bot(GENESIS, "Один", Some(Genes { tempo: 25, ..Genes::default() })).unwrap();
+        lab.add_job("match", &[a, GENESIS.into()], 4, 400).unwrap();
+        assert_eq!(drive(&lab, &stop), (4, 4));
+        assert_eq!(lab.sandbox()["jobs"][0]["status"], "finished");
+        assert_eq!(lab.take_done()["sandbox"], 1);
+        // A pause forgets the asked-for games; late answers are dropped.
+        lab.start(Some(Settings { size: 4, ..tiny() })).unwrap();
+        lab.tick(1);
+        let jobs = lab.take_jobs();
+        assert!(!jobs.is_empty());
+        lab.pause();
+        assert_eq!(lab.answer_jobs(jobs.iter().map(|(k, _)| (k.clone(), Value::Null)).collect()), 0);
+        assert!(!lab.tick(1));
+        assert_eq!(lab.generation("G2").unwrap()["summary"]["status"], "paused");
+    }
+
     #[test]
     fn inline_ticks_run_a_generation_and_a_sandbox_job() {
         use crate::store::MemoryStore;

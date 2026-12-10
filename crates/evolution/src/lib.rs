@@ -8,6 +8,7 @@ pub mod clock;
 pub mod genes;
 pub mod openings;
 pub mod play;
+pub mod remote;
 pub mod rng;
 pub mod arenas;
 pub mod elo;

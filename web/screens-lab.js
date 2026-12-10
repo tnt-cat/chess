@@ -63,7 +63,7 @@
  // ---------- Evolution Core ----------
  // gen: the generation shown on the tabs Поколения / Skill Arenas / Титулы; Live always shows the latest one.
  const C={tab:'live',gen:null,genOpen:false,overview:null,tournament:null,generation:null,liveT:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false,
-  hall:null,tree:null,treeAll:false,history:null,cmp:null,cmpA:null,cmpB:null,jobs:null,message:''}
+  hall:null,tree:null,treeAll:false,history:null,cmp:null,cmpA:null,cmpB:null,jobs:null,message:'',power:null}
  // Data of the history tabs, loaded when the tab opens.
  async function loadTab(){
   if(C.overview?.demo)return
@@ -71,7 +71,17 @@
   if(C.tab==='tree')C.tree=await Data.tree()
   if(C.tab==='time')C.history=await Data.history()
   if(C.tab==='league')C.jobs=(await Data.sandbox()).jobs.filter(j=>j.kind==='league')
+  if(C.tab==='control'&&Backend.current()==='local')C.power=await Data.power().catch(()=>null)
  }
+ // Keep the screen on while a generation runs and this screen is open (owner's choice, this device).
+ let wakeLock=null
+ async function keepAwake(){
+  const want=localStorage.getItem('chess.wake')==='1'&&ui.current==='core'&&!!C.overview?.running&&document.visibilityState==='visible'
+  if(want&&!wakeLock&&navigator.wakeLock){
+   try{wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}catch{}
+  }else if(!want&&wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
+ }
+ document.addEventListener('visibilitychange',keepAwake)
  async function loadCore(){
   C.overview=await Data.lab()
   await titlesCatalog()
@@ -86,11 +96,11 @@
  function poll(){
   clearTimeout(C.timer)
   if(ui.current!=='core'||!C.overview?.running)return
-  C.timer=setTimeout(async()=>{if(ui.current!=='core')return;try{await loadCore();if(!['time','league'].includes(C.tab))drawCore()}catch{}poll()},2000)
+  C.timer=setTimeout(async()=>{if(ui.current!=='core')return;try{await loadCore();if(!['time','league','control'].includes(C.tab))drawCore();else keepAwake()}catch{}poll()},2000)
  }
  Screens.register('core',{
   async open(){await loadCore();await loadTab().catch(e=>{C.error=e.message});drawCore();poll()},
-  leave(){clearTimeout(C.timer)},
+  leave(){clearTimeout(C.timer);keepAwake()},
   async click(x,v){
    if(replayClick(x,v))return drawCore()
    C.error='';C.message=''
@@ -135,6 +145,10 @@
      case 'resume':C.busy=true;drawCore();await Data.labStart({});await loadCore();C.busy=false;poll();break
      case 'pause':await Data.labPause();await loadCore();break
      case 'refresh':await loadCore();await loadTab();break
+     case 'power':
+      C.power=await Data.power({threads:+document.getElementById('pwThreads').value,name:document.getElementById('pwName').value})
+      C.message='Сохранено';break
+     case 'wake':localStorage.setItem('chess.wake',document.getElementById('pwWake').checked?'1':'0');break
     }
    }catch(e){C.error=e.message;C.busy=false}
    drawCore();poll()
@@ -358,7 +372,8 @@
   let html='<div class="lab-card"><h3>Состояние</h3><p>'+(o.running?'Идёт '+esc(last.id)+(o.pausing?' · ставится на паузу':'')+(o.series?' · потом ещё '+o.series+' пок.':''):last&&last.status!=='finished'?esc(last.id)+' на паузе':'Ничего не идёт')+'</p>'+
    '<p><small>Поколений: '+o.generations.length+' · ботов: '+(C.bots||[]).length+' · задач для арен: '+o.puzzles+' · потоков: '+o.threads+' · '+(Backend.current()==='local'?'лаборатория хранится в этом браузере (очистка данных сайта её удалит)':'лаборатория хранится на сервере')+'</small></p>'+
    (o.running?b('pause','Пауза (и отменить серию)'):last&&last.status!=='finished'?b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':''):'')+'</div>'
-  if(o.running||(last&&last.status!=='finished'))return html+''
+  html+=powerHtml()
+  if(o.running||(last&&last.status!=='finished'))return html
   html+='<div class="lab-card"><h3>Следующее поколение</h3><div class="genes">'+
    field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+field('ecNodes','Узлов на ход',500,100000,d.nodes,500)+
    '<label>Жизней <select id="ecLives"><option'+(d.lives===3?' selected':'')+'>3</option><option'+(d.lives===4?' selected':'')+'>4</option></select></label>'+
@@ -370,6 +385,24 @@
   return html
  }
 
+ // This device: threads, keeping the screen on, statistics by day and the breaks.
+ function powerHtml(){
+  const p=C.power
+  if(Backend.current()!=='local'||!p)return ''
+  const time=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+' ч '+String(m%60).padStart(2,'0')+' мин'}
+  const days=Object.entries(p.stats.days).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,14)
+  const when=t=>new Date(t).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
+  return '<div class="lab-card"><h3>Мощность этого устройства</h3>'+
+   '<label>Устройство <input id="pwName" maxlength="40" value="'+esc(p.name)+'"></label> '+
+   '<label>Потоков <select id="pwThreads">'+Array.from({length:p.cores},(_,i)=>i+1).map(n=>'<option'+(n===p.threads?' selected':'')+'>'+n+'</option>').join('')+'</select> из '+p.cores+'</label> '+
+   b('power','Сохранить')+
+   '<p><label><input type="checkbox" id="pwWake" data-x="wake"'+(localStorage.getItem('chess.wake')==='1'?' checked':'')+'> Не гасить экран, пока идёт расчёт</label></p>'+
+   '<h3>Статистика</h3>'+(days.length?'<table class="lab-table"><tr><th>День</th><th class="num">Время</th><th class="num">Партии</th><th class="num">Задачи</th><th class="num">Матчи</th><th class="num">Арены</th><th class="num">Sandbox</th></tr>'+
+    days.map(([d,v])=>'<tr><td>'+esc(d)+'</td><td class="num">'+time(v.ms)+'</td><td class="num">'+v.game+'</td><td class="num">'+v.task+'</td><td class="num">'+v.match+'</td><td class="num">'+v.arena+'</td><td class="num">'+v.sandbox+'</td></tr>').join('')+'</table>':'<p>Пока пусто.</p>')+
+   (p.stats.breaks.length?'<h3>Перерывы</h3><p><small>'+p.stats.breaks.slice(-10).reverse().map(x=>when(x.from)+' — '+when(x.to)+' ('+time(new Date(x.to)-new Date(x.from))+')').join('<br>')+'</small></p>':'')+
+   '</div>'
+ }
+
  function drawCore(){
   if(ui.current!=='core'||!ui.root)return
   const tabs=[['live','Evolution Live'],['generations','Поколения'],['bots','Боты'],['skills','Skill Arenas'],['titles','Титулы'],['hall','Hall of Fame'],['tree','Родословная'],['time','Машина времени'],['league','Alpha League'],['control','Управление']]
@@ -377,6 +410,7 @@
   ui.root.innerHTML='<div class="screen core"><div class="screen-head"><h1>Evolution Core</h1>'+demoMark(C.overview?.demo)+'<div class="stats">'+(C.gen?'<span>Поколение '+esc(C.gen)+'</span>':'')+b('refresh','Обновить')+'</div></div>'+
    '<div class="lab-tabs">'+tabs.map(([k,l])=>b('tab-'+k,l,'option'+(C.tab===k?' on':''))).join('')+'</div>'+
    (C.error?'<p class="error" role="alert">'+esc(C.error)+'</p>':'')+(C.message?'<p role="status">'+esc(C.message)+'</p>':'')+replayHtml()+body+'</div>'
+  keepAwake()
  }
 
  // ---------- Sandbox ----------

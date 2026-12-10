@@ -94,6 +94,19 @@ const local=!!process.env.CHESS_STATIC
   await page.waitForSelector('text=Проведённые лиги')
   await page.click('[data-x="tab-control"]')
   await page.waitForSelector('#ecCount')
+  if(local){
+   // This device: the generation above was played by helper workers (2+ threads), counted in the statistics.
+   await page.waitForSelector('text=Мощность этого устройства')
+   const p=await page.evaluate(()=>Data.power())
+   assert(p.threads>=2&&p.helpers===p.threads,JSON.stringify(p))
+   const d=Object.values(p.stats.days)[0]
+   assert(d.game>0&&d.match>0&&d.arena>0&&d.ms>=0,JSON.stringify(d))
+   await page.selectOption('#pwThreads','1');await page.click('[data-x="power"]')
+   await page.waitForSelector('text=Сохранено')
+   assert.equal((await page.evaluate(()=>Data.power())).helpers,0)
+   await page.check('#pwWake')
+   assert.equal(await page.evaluate(()=>localStorage.getItem('chess.wake')),'1')
+  }
   await page.click('[data-x="tab-bots"]')
   await page.locator('.lab-grid .lab-card button').first().click()
   await page.waitForSelector('[data-x="playbot"]')

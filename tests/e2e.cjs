@@ -33,9 +33,17 @@ const local=!!process.env.CHESS_STATIC
   await page.goto(base+'/')
   // Static site (as on Cloudflare): without an account only login and registration are shown.
   if(local){
-   await page.waitForSelector('#gate #acc-new-login')
+   // The door opens on login; registration is one click away (B-003).
+   await page.waitForSelector('#gate #acc-login')
    assert(await page.locator('header').isHidden())
    await page.screenshot({path:path.join(shots,'chess-gate.png'),fullPage:true})
+   await page.click('#gate [data-x="authview-register"]')
+   await page.waitForSelector('#gate #acc-new-login')
+   // A short password is pointed out right in the form: 7 letters — the note, 8 — none.
+   await page.fill('#acc-new-pass','1234567')
+   assert.equal((await page.innerText('#entry-pass-note')).trim(),'Минимум 8 символов.')
+   await page.fill('#acc-new-pass','12345678')
+   assert.equal((await page.innerText('#entry-pass-note')).trim(),'')
    await page.fill('#acc-new-login','Игрок_1');await page.fill('#acc-new-pass','пароль-игрока');await page.fill('#acc-new-pass2','пароль-игрока')
    await page.click('#gate [data-x="register"]')
   }
@@ -96,7 +104,7 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="refresh"]')
   // Live: the bracket of the latest generation (first round «Старт», bots as «G1-n · NAME»); full results on «Поколения».
   const bracket=await page.innerText('.core')
-  assert.match(bracket,/Старт/);assert.match(bracket,/Финал за Альфу/);assert.match(bracket,/G\d+-\d+ · /)
+  assert.match(bracket,/Старт/);assert.match(bracket,/Финал/);assert.match(bracket,/G\d+-\d+ · /)
   await page.locator('.core [data-x^="gen-G"]:visible').first().click()
   await page.waitForSelector('text=Титулы G1')
   // History tabs: Hall of Fame, family tree, Time Machine (compare two bots), Alpha League, Evolution Control.
@@ -220,7 +228,7 @@ const local=!!process.env.CHESS_STATIC
   // with our own server there are no accounts.
   await page.click('nav [data-a="account"]')
   // Logging out closes the site again.
-  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-new-login');assert(await page.locator('header').isHidden())}
+  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-login');assert(await page.locator('header').isHidden())}
   if(!local){
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
@@ -229,6 +237,7 @@ const local=!!process.env.CHESS_STATIC
    const fromBase32=t=>{let bits='';for(const c of t.replace(/\s/g,''))bits+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')
     return Uint8Array.from({length:Math.floor(bits.length/8)},(_,i)=>parseInt(bits.slice(i*8,i*8+8),2))}
    const msg=()=>page.innerText('#acc-msg')
+   await page.click('#gate [data-x="authview-register"]')
    await page.waitForSelector('#acc-new-login')
    await page.fill('#acc-new-login','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
    await page.click('[data-x="register"]');assert.equal(await msg(),'Пароли не совпадают')

@@ -1,7 +1,8 @@
 # Security headers for static hosting (Cloudflare reads this file from the site folder).
-# Same policy as the Rust server (crates/server/src/lib.rs, CSP); a test checks they match.
+# Same policy as the Rust server (crates/server/src/lib.rs, CSP); a test checks they match. One addition: Cloudflare
+# Turnstile («я не робот» on registration, docs/api/accounts.md) — its script and frame from challenges.cloudflare.com.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: DENY

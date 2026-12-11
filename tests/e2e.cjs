@@ -31,6 +31,14 @@ const local=!!process.env.CHESS_STATIC
   const click=a=>page.locator('[data-a="'+a+'"]:visible').first().click(),sq=s=>page.locator('[data-s="'+s+'"]')
 
   await page.goto(base+'/')
+  // Static site (as on Cloudflare): without an account only login and registration are shown.
+  if(local){
+   await page.waitForSelector('#gate #acc-new-nick')
+   assert(await page.locator('header').isHidden())
+   await page.screenshot({path:path.join(shots,'chess-gate.png'),fullPage:true})
+   await page.fill('#acc-new-nick','Игрок');await page.fill('#acc-new-pass','пароль-игрока');await page.fill('#acc-new-pass2','пароль-игрока')
+   await page.click('#gate [data-x="register"]')
+  }
   await page.waitForSelector('nav [data-a="playmenu"]')
   assert.equal(await page.evaluate(()=>Backend.mode()),local?'local':'server')
   await page.screenshot({path:path.join(shots,'chess-home.png'),fullPage:true})
@@ -194,8 +202,9 @@ const local=!!process.env.CHESS_STATIC
    const other=await browser.newPage()
    other.on('pageerror',e=>errors.push('other pageerror: '+e.message))
    await other.goto(base+'/')
-   await other.waitForSelector('nav [data-a="core"]')
+   await other.waitForSelector('#gate #acc-nick')
    await other.evaluate(()=>Account.login('Владелец','пароль-владельца'))
+   await other.waitForSelector('nav [data-a="core"]')
    await other.click('nav [data-a="core"]')
    await other.waitForSelector('[data-x="cloudtake"]')
    assert.equal(await other.evaluate(async()=>(await Data.lab()).generations.length),1)
@@ -210,7 +219,8 @@ const local=!!process.env.CHESS_STATIC
   // Account: on the static site the accounts Worker answers (tests/static-server.cjs, as on Cloudflare);
   // with our own server there are no accounts.
   await page.click('nav [data-a="account"]')
-  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#acc-new-nick')}
+  // Logging out closes the site again.
+  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-new-nick');assert(await page.locator('header').isHidden())}
   if(!local){
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
@@ -223,21 +233,28 @@ const local=!!process.env.CHESS_STATIC
    await page.fill('#acc-new-nick','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
    await page.click('[data-x="register"]');assert.equal(await msg(),'Пароли не совпадают')
    await page.fill('#acc-new-pass2','пароль-123');await page.click('[data-x="register"]')
+   await page.click('nav [data-a="account"]')
    await page.waitForSelector('text=Вы вошли: Тестер')
    // Codes from the app: the key on screen, a code made from it, recovery codes shown once.
    await page.click('[data-x="totpstart"]');await page.waitForSelector('#acc-on-code')
    const secret=fromBase32(await page.innerText('.account-codes'))
    await page.fill('#acc-on-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="totpon"]')
    await page.waitForSelector('text=Коды восстановления')
-   assert.equal((await page.innerText('.account-codes')).trim().split('\n').length,8)
+   const codes=(await page.innerText('.account-codes')).trim().split('\n')
+   assert.equal(codes.length,8)
+   const [file]=await Promise.all([page.waitForEvent('download'),page.click('[data-x="codesfile"]')])
+   assert.equal(file.suggestedFilename(),'chess-recovery-codes.txt')
+   const saved=require('node:fs').readFileSync(await file.path(),'utf8')
+   assert(codes.every(c=>saved.includes(c))&&saved.includes('Тестер'))
    await page.click('[data-x="recoverydone"]');await page.waitForSelector('[data-x="totpoff"]')
-   await page.click('[data-x="logout"]');await page.waitForSelector('#acc-nick')
+   await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-nick')
    // Login: wrong password, then the right one asks for the code.
    await page.fill('#acc-nick','тестер');await page.fill('#acc-pass','не тот пароль');await page.click('[data-x="login"]')
    await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Неверный ник или пароль')
    await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
    await page.waitForSelector('#acc-code:visible')
    await page.fill('#acc-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="login"]')
+   await page.click('nav [data-a="account"]')
    await page.waitForSelector('text=Вы вошли: Тестер')
    // The session is a cookie the page cannot read; it survives a reload.
    assert.equal(await page.evaluate(()=>document.cookie),'')

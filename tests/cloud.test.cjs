@@ -173,3 +173,28 @@ test('The browser sends PBKDF2-SHA256 of the password, never the password',async
  await assert.rejects(Account.register('Тестер','short'),/не короче 8/)
  await assert.rejects(Account.register('a b','long enough'),/Ник/)
 })
+
+test('Registration: the «not a robot» check and a daily limit for all addresses',async()=>{
+ const e={...env(),TURNSTILE_SECRET:'secret-x',TURNSTILE_SITEKEY:'0x4AAA'},a=site(e)
+ assert.deepEqual((await a.call('GET','/api/account/config')).body,{captcha:'0x4AAA'})
+ assert.deepEqual((await site(env()).call('GET','/api/account/config')).body,{captcha:null})
+ const real=globalThis.fetch,seen=[]
+ globalThis.fetch=async(url,init)=>{
+  seen.push([String(url),init.body.get('secret'),init.body.get('response'),init.body.get('remoteip')])
+  return new Response(JSON.stringify({success:init.body.get('response')==='good',hostname:'chess.example'}))
+ }
+ try{
+  assert.equal((await a.call('POST','/api/account/register',{nick:'robot',key:key('a')})).status,400,'no token')
+  assert.equal((await a.call('POST','/api/account/register',{nick:'robot',key:key('a'),captcha:'bad'})).status,400)
+  const ok=await a.call('POST','/api/account/register',{nick:'human',key:key('a'),captcha:'good'})
+  assert.equal(ok.status,200,JSON.stringify(ok.body))
+  assert.deepEqual(seen.at(-1),['https://challenges.cloudflare.com/turnstile/v0/siteverify','secret-x','good','1.2.3.4'])
+ }finally{globalThis.fetch=real}
+ // A secret without the site key (the page shows no check): registration does not demand it.
+ assert.equal((await site({...env(),TURNSTILE_SECRET:'s'}).call('POST','/api/account/register',{nick:'nokey',key:key('a')})).status,200)
+ // 300 a day from all addresses together; then the next one is refused.
+ const f=env()
+ for(let i=0;i<300;i++)assert.equal((await site(f).call('POST','/api/account/register',{nick:'user'+i,key:key('a')},{ip:'10.1.'+(i>>8)+'.'+(i&255)})).status,200)
+ const late=await site(f).call('POST','/api/account/register',{nick:'late',key:key('a')},{ip:'10.9.9.9'})
+ assert.equal(late.status,429);assert.match(late.body.error,/завтра/)
+})

@@ -341,12 +341,18 @@ async fn analyse(State(state): State<Arc<AppState>>, Json(request): Json<Analyse
 
 #[cfg(test)]
 mod static_site_tests {
-    /// The static copy of the site (Cloudflare, scripts/site/_headers) sends the same policy.
+    /// The static copy of the site (Cloudflare, scripts/site/_headers) sends the same policy, plus only
+    /// Cloudflare Turnstile (the «not a robot» check of registration, which exists only there).
     #[test]
     fn static_hosting_headers_match_the_server() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/site/_headers")).unwrap();
         let csp = text.lines().find_map(|l| l.trim().strip_prefix("Content-Security-Policy: ")).unwrap();
-        assert_eq!(csp, super::CSP);
+        let turnstile = "https://challenges.cloudflare.com";
+        let expected = super::CSP
+            .replacen("script-src 'self' 'wasm-unsafe-eval';", &format!("script-src 'self' 'wasm-unsafe-eval' {turnstile};"), 1)
+            .replacen("frame-ancestors 'none'", &format!("frame-src {turnstile}; frame-ancestors 'none'"), 1);
+        assert_ne!(expected, super::CSP);
+        assert_eq!(csp, expected);
         for header in ["X-Content-Type-Options: nosniff", "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "Cross-Origin-Opener-Policy: same-origin"] {
             assert!(text.lines().any(|l| l.trim() == header), "{header}");
         }

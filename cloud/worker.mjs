@@ -14,6 +14,8 @@ const MAX_LAB_BODY=8*1024*1024
 const MAX_LAB_FILE=1900000          // base64 of gzip; D1 keeps up to 2 MB in one value
 const MAX_LAB_FILES=3000
 const LEASE_SECONDS=180
+const REGISTER_PER_DAY=300          // all addresses together: bots cannot fill the database
+const TURNSTILE_VERIFY='https://challenges.cloudflare.com/turnstile/v0/siteverify'
 const NICK=/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/
 const KEY=/^[0-9a-f]{64}$/
 const LAB_NAME=/^(bots|sandbox)\.json$|^G[1-9][0-9]{0,4}\.json$/
@@ -54,6 +56,7 @@ async function route(request,env,url){
  const post=fn=>method==='POST'?fn():refuse(405,'POST only')
  const get=fn=>method==='GET'?fn():refuse(405,'GET only')
  switch(path){
+  case '/api/account/config':return get(()=>answer(200,{captcha:typeof env.TURNSTILE_SITEKEY==='string'&&env.TURNSTILE_SITEKEY||null}))
   case '/api/account/register':return post(()=>register(ctx))
   case '/api/account/login':return post(()=>login(ctx))
   case '/api/account/logout':return post(()=>logout(ctx))
@@ -154,6 +157,22 @@ async function overLimit(ctx,key,max,windowSeconds){
  const row=await ctx.db.prepare('SELECT n FROM rate WHERE key=? AND win=?').bind(key,win).first()
  return (row?.n||0)>max
 }
+// Cloudflare Turnstile («я не робот»), when both its keys are set (scripts/site/deploy.sh): the page shows the check
+// only with the site key, so without it registration must not demand one. The token is checked once.
+async function captcha(ctx,token){
+ const secret=ctx.env.TURNSTILE_SECRET
+ if(!secret||!ctx.env.TURNSTILE_SITEKEY)return
+ if(typeof token!=='string'||!token||token.length>2048)refuse(400,'Пройдите проверку «я не робот»')
+ const form=new FormData()
+ form.append('secret',secret);form.append('response',token);form.append('remoteip',ctx.ip)
+ let ok=false
+ try{
+  const r=await fetch(TURNSTILE_VERIFY,{method:'POST',body:form})
+  const d=await r.json()
+  ok=d?.success===true&&(!d.hostname||d.hostname===ctx.url.hostname)
+ }catch{}
+ if(!ok)refuse(400,'Проверка «я не робот» не пройдена, попробуйте ещё раз')
+}
 async function guard(ctx,what,max){
  if(await overLimit(ctx,what+':ip:'+ctx.ip,max,600))refuse(429,'Слишком много попыток, подождите 10 минут',{'Retry-After':'600'})
 }
@@ -187,8 +206,10 @@ const view=u=>({nick:u.nick,role:u.role,totp:!!u.totp})
 async function register(ctx){
  await guard(ctx,'register',10)
  const b=await body(ctx,MAX_ACCOUNT_BODY),nick=nickOf(b.nick),key=keyOf(b.key)
+ await captcha(ctx,b.captcha)
  const taken=await ctx.db.prepare('SELECT id FROM users WHERE nick_key=?').bind(nick.toLowerCase()).first()
  if(taken)refuse(409,'Этот ник уже занят')
+ if(await overLimit(ctx,'register:all',REGISTER_PER_DAY,DAY))refuse(429,'Регистрация на сегодня закрыта, попробуйте завтра')
  const salt=hex(random(16))
  const r=await ctx.db.prepare('INSERT INTO users(nick,nick_key,hash,salt,created_at) VALUES(?,?,?,?,?)')
   .bind(nick,nick.toLowerCase(),await passwordHash(ctx.env,salt,key),salt,ctx.now).run()

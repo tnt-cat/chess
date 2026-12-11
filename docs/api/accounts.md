@@ -30,7 +30,8 @@
 
 | Путь | Тело | Ответ |
 |---|---|---|
-| `POST /api/account/register` | `{nick, key}` | `{nick, role, totp}` + cookie |
+| `GET /api/account/config` | — | `{captcha}` — ключ сайта Turnstile или `null` |
+| `POST /api/account/register` | `{nick, key, captcha?}` | `{nick, role, totp}` + cookie |
 | `POST /api/account/login` | `{nick, key, code?}` | то же; 401 `{need:"totp"}` — нужен код |
 | `POST /api/account/logout` | `{}` | `{ok:true}` |
 | `GET /api/account/me` | — | `{nick, role, totp}` или `{nick:null}` |
@@ -41,6 +42,13 @@
 
 `code` — 6 цифр из приложения или одноразовый код восстановления (10 символов).
 `role`: `user` или `owner`. Владельца назначает CI (не сайт).
+
+Регистрация: проверка «я не робот» (Cloudflare Turnstile, `captcha` — её токен), когда у Worker'а есть оба ключа
+(`TURNSTILE_SITEKEY` в настройках, `TURNSTILE_SECRET` в секретах; ставит `scripts/site/deploy.sh`). Всего не больше
+300 регистраций в сутки со всех адресов вместе (дальше 429 «попробуйте завтра»).
+
+Входная дверь (`web/core/gate.js`): на сайте в интернете без входа видно только окно входа и регистрации.
+У нашего Rust-сервера и на `file://` аккаунтов нет — и двери нет.
 
 Лимиты подбора: с одного адреса за 10 минут — регистрация 10, вход 20, смена пароля 10, коды 20 (дальше 429).
 На аккаунт — 10 ошибок подряд, и вход закрыт на 15 минут.

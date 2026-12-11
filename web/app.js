@@ -134,6 +134,8 @@ let shownScreen=null
 const screenContext={piece,icon,go:(name,opts)=>{screen=name;shownScreen=name;Screens.show(name,$('#lobby'),screenContext,opts);render()},
  playBot:bot=>{dialog.close();mode='bot';labBot=bot;screen='setup';shownScreen=null;Screens.leave();render()}}
 let labBot=null
+// After logging in through the front door (core/gate.js): the main menu.
+document.addEventListener('chess-gate',e=>{if(e.detail?.open){dialog.close();screen='menu';shownScreen=null;render()}})
 function render(){
  document.querySelector('.profile').innerHTML=face()+escapeText(me.name)
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':navOf[screen]||'playmenu')))

@@ -190,3 +190,7 @@ dialog.profile-dialog { width:min(760px,calc(100% - 20px));max-height:90dvh;over
 .account .field{display:block}
 .account .field span{font-size:14px;color:var(--dim)}
 .account-codes{background:#14191f;border-radius:8px;padding:12px;font-size:16px;letter-spacing:1px;user-select:all;white-space:pre-wrap}
+/* Front door (core/gate.js): nothing of the site until the check, then only the account screen without login */
+body.gating>*{visibility:hidden}
+body.gated>header,body.gated>main,body.gated>#lobby{display:none!important}
+#gate{max-width:900px;margin:0 auto;padding:24px 16px}

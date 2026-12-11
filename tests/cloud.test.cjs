@@ -163,3 +163,13 @@ test('Cloudflare settings: the Worker runs only for /api/*, other paths are file
  assert.match(build,/cloud\/worker\.mjs dist\/site\/worker\.mjs/)
  assert.match(build,/cloud\/migrations\/\*\.sql/)
 })
+
+test('The browser sends PBKDF2-SHA256 of the password, never the password',async()=>{
+ const Account=require('../web/core/account.js')
+ const key=await Account._keyOf('Тестер','пароль-123')
+ const expected=require('node:crypto').pbkdf2Sync(Buffer.from('пароль-123'.normalize('NFC')),Buffer.from('chess:тестер'),600000,32,'sha256').toString('hex')
+ assert.equal(key,expected)
+ assert.match(key,/^[0-9a-f]{64}$/)
+ await assert.rejects(Account.register('Тестер','short'),/не короче 8/)
+ await assert.rejects(Account.register('a b','long enough'),/Ник/)
+})

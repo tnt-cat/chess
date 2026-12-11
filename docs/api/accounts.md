@@ -4,8 +4,9 @@
 База: Cloudflare D1 `chess-cloud`, таблицы в `cloud/migrations/`. Тест: `tests/cloud.test.cjs`.
 Выкладка: `scripts/site/deploy.sh` (CI). Worker запускается только для `/api/*`, остальное — файлы сайта.
 
-Эти пути есть только в интернете (на Cloudflare). Локального сервера и браузерного `local.rs` у них нет:
-`Backend.request` отправляет их в сеть всегда.
+Эти пути есть только в интернете (на Cloudflare) и в тестовом сервере `tests/static-server.cjs`. У нашего Rust-сервера
+и браузерного `local.rs` их нет. В браузере — модуль `web/core/account.js` (`Account.*`, обычный `fetch`),
+рабочий экран — `screens.account` в `web/screens.js`. Пароль: не короче 8 символов.
 
 ## Общие правила
 

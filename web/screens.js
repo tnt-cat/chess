@@ -160,6 +160,72 @@ const Screens=(()=>{
    '<h2>Темы тактики</h2><div class="theme-cards">'+L.themes.map(card).join('')+'</div></div>'
  }
 
+ // ---------- Account (core/account.js, docs/api/accounts.md) ----------
+ const ACC={busy:false,setup:null,recovery:null}
+ const field=(id,label,type,auto,extra='')=>'<label class="field"><span>'+label+'</span><input id="'+id+'" type="'+type+'" autocomplete="'+auto+'" maxlength="'+(type==='password'?200:20)+'" '+extra+'></label>'
+ const val=id=>root?.querySelector('#'+id)?.value??''
+ function accountMsg(text,ok){const m=root?.querySelector('#acc-msg');if(m){m.textContent=text;m.className=ok?'note':'error'}}
+ const accountHead='<div class="screen-head"><h1>Аккаунт</h1></div>'
+ function drawAccount(){
+  if(current!=='account'||!root)return
+  const who=Account.known()
+  let html='<div class="screen account">'+accountHead
+  if(!who?.nick){
+   html+='<div class="account-cards"><div class="card"><h2>Вход</h2>'+field('acc-nick','Ник','text','username')+field('acc-pass','Пароль','password','current-password')+
+    '<div id="acc-code-box" hidden>'+field('acc-code','Код из приложения','text','one-time-code','inputmode="numeric"')+'</div>'+b('login','Войти','primary')+'</div>'+
+    '<div class="card"><h2>Регистрация</h2>'+field('acc-new-nick','Ник','text','username')+field('acc-new-pass','Пароль','password','new-password')+
+    field('acc-new-pass2','Пароль ещё раз','password','new-password')+b('register','Создать аккаунт','primary')+'</div></div>'
+  }else{
+   html+='<p class="account-who">Вы вошли: <b>'+esc(who.nick)+'</b>'+(who.role==='owner'?' · владелец':'')+'</p><div class="account-cards"><div class="card"><h2>Коды из приложения</h2>'
+   if(ACC.recovery)html+='<p>Коды восстановления. Сохраните — больше не покажутся:</p><pre class="account-codes">'+ACC.recovery.map(esc).join('\n')+'</pre>'+b('recoverydone','Сохранил','primary')
+   else if(who.totp)html+='<p>Включены.</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
+   else if(ACC.setup)html+='<p>Ключ для приложения (Google Authenticator, Aegis, 2FAS):</p><pre class="account-codes">'+esc(ACC.setup.secret.replace(/(.{4})/g,'$1 ').trim())+'</pre>'+
+    '<p><a href="'+esc(ACC.setup.uri)+'">Открыть в приложении</a></p>'+field('acc-on-code','Код из приложения','text','one-time-code','inputmode="numeric"')+b('totpon','Включить','primary')
+   else html+='<p>Выключены.</p>'+b('totpstart','Подключить','option')
+   html+='</div><div class="card"><h2>Пароль</h2>'+field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
+    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','option')+'</div></div>'+b('logout','Выйти','option')
+  }
+  root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
+ }
+ // Runs one request; the screen is redrawn on success, on failure the typed fields stay.
+ async function accountDo(fn,done){
+  if(ACC.busy)return
+  ACC.busy=true;accountMsg('Проверка…',true)
+  const buttons=[...(root?.querySelectorAll('button[data-x]')||[])]
+  buttons.forEach(x=>x.disabled=true)
+  try{await fn();ACC.busy=false;drawAccount();if(done)accountMsg(done,true)}
+  catch(e){
+   ACC.busy=false;buttons.forEach(x=>x.disabled=false)
+   if(e.need==='totp'){const box=root?.querySelector('#acc-code-box');if(box){box.hidden=false;root.querySelector('#acc-code').focus()}}
+   accountMsg(e.message,false)
+  }
+ }
+ screens.account={
+  async open(){
+   ACC.setup=null;ACC.recovery=null;ACC.busy=false
+   try{await Account.me()}
+   catch(e){if(current==='account')root.innerHTML='<div class="screen account">'+accountHead+'<p class="error">'+esc(e.message)+'</p></div>';return}
+   drawAccount()
+  },
+  leave(){ACC.setup=null;ACC.recovery=null},
+  click(x){
+   switch(x){
+    case 'login':return accountDo(()=>Account.login(val('acc-nick').trim(),val('acc-pass'),val('acc-code')))
+    case 'register':
+     if(val('acc-new-pass')!==val('acc-new-pass2'))return accountMsg('Пароли не совпадают',false)
+     return accountDo(()=>Account.register(val('acc-new-nick').trim(),val('acc-new-pass')))
+    case 'logout':return accountDo(()=>Account.logout())
+    case 'password':
+     if(val('acc-next')!==val('acc-next2'))return accountMsg('Пароли не совпадают',false)
+     return accountDo(()=>Account.changePassword(val('acc-old'),val('acc-next')),'Пароль изменён')
+    case 'totpstart':return accountDo(async()=>{ACC.setup=await Account.totpStart()})
+    case 'totpon':return accountDo(async()=>{ACC.recovery=(await Account.totpEnable(val('acc-on-code'))).recovery;ACC.setup=null})
+    case 'totpoff':return accountDo(()=>Account.totpDisable(val('acc-off-code')),'Коды выключены')
+    case 'recoverydone':ACC.recovery=null;return drawAccount()
+   }
+  }
+ }
+
  // ---------- Router ----------
  function show(name,container,context,opts){
   root=container;ctx=context;current=name

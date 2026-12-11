@@ -129,7 +129,7 @@ function match(){
   (!game.result?btn('pcEnd',pcIcon('ellipsis'),'pc-more','aria-label="Действия партии"'):'')+'</div>'
 }
 // Screens from screens.js (trainer, learning, Evolution Core, Sandbox): shown once per visit.
-const navOf={puzzles:'puzzles',learn:'learn',core:'core',sandbox:'lab'}
+const navOf={puzzles:'puzzles',learn:'learn',core:'core',sandbox:'lab',account:'account'}
 let shownScreen=null
 const screenContext={piece,icon,go:(name,opts)=>{screen=name;shownScreen=name;Screens.show(name,$('#lobby'),screenContext,opts);render()},
  playBot:bot=>{dialog.close();mode='bot';labBot=bot;screen='setup';shownScreen=null;Screens.leave();render()}}
@@ -510,6 +510,7 @@ document.addEventListener('click',async e=>{
  case 'draw':if(confirm('Завершить партию вничью по соглашению?')&&tick()){dialog.close();finish('Ничья по соглашению','1/2-1/2')}return
  case 'core':dialog.close();screen='core';break
  case 'lab':dialog.close();screen='sandbox';break
+ case 'account':dialog.close();screen='account';break
  case 'profileMode':profileMode=v;profileDate=null;profile();return document.querySelector('[data-a="'+a+'"]')?.focus()
  case 'profileDay':profileDate=profileData.window[+v]?.day;profile();return document.querySelector('[data-a="'+a+'"]')?.focus()
  case 'profile':return profile()

@@ -1,5 +1,7 @@
 // A plain static file server for tests, like static hosting (Cloudflare): serves a folder,
 // adds the headers from its _headers file (only the "/*" block), 404 for anything else.
+// /api/account/* and /api/cloud/* go to the accounts Worker (cloud/worker.mjs) on a D1 stand-in in memory,
+// as on Cloudflare.
 //   node tests/static-server.cjs dist/site/public 3211
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
 const root=path.resolve(process.argv[2]||'dist/site/public'),port=Number(process.argv[3]||3211)
@@ -12,7 +14,22 @@ for(const line of fs.readFileSync(path.join(root,'_headers'),'utf8').split('\n')
  if(!line.startsWith(' ')){block=line.trim()==='/*';continue}
  if(block){const i=line.indexOf(':');headers[line.slice(0,i).trim()]=line.slice(i+1).trim()}
 }
+const {d1}=require('./d1.cjs')
+const cloud={DB:d1(),PEPPER:require('node:crypto').randomBytes(32).toString('hex')}
+let worker=null
+async function api(req,res){
+ worker??=(await import('../cloud/worker.mjs')).default
+ const chunks=[]
+ for await(const c of req)chunks.push(c)
+ const init={method:req.method,headers:{...req.headers,'cf-connecting-ip':'127.0.0.1'}}
+ if(chunks.length)init.body=Buffer.concat(chunks)
+ const r=await worker.fetch(new Request('http://'+req.headers.host+req.url,init),cloud)
+ res.statusCode=r.status
+ r.headers.forEach((v,k)=>res.setHeader(k,v))
+ res.end(Buffer.from(await r.arrayBuffer()))
+}
 http.createServer((req,res)=>{
+ if(/^\/api\/(account|cloud)\//.test(req.url))return api(req,res).catch(e=>{res.statusCode=500;res.end(String(e.message))})
  for(const [k,v] of Object.entries(headers))res.setHeader(k,v)
  let name=decodeURIComponent(new URL(req.url,'http://x').pathname)
  if(name.endsWith('/'))name+='index.html'

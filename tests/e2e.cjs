@@ -15,7 +15,8 @@ const local=!!process.env.CHESS_STATIC
   const page=await browser.newPage({viewport:{width:1366,height:768}})
   const errors=[]
   page.on('pageerror',e=>errors.push('pageerror: '+e.message))
-  page.on('console',m=>{if(m.type()==='error')errors.push('console: '+m.text())})
+  // Refusals of the accounts Worker (wrong password: 401) are answers, not errors; Chromium still logs them.
+  page.on('console',m=>{if(m.type()==='error'&&!(/^Failed to load resource/.test(m.text())&&/\/api\/(account|cloud)\//.test(m.location().url)))errors.push('console: '+m.text())})
   page.setDefaultTimeout(20000)
   page.on('dialog',d=>d.accept()) // "replace the current game?" confirmations
   // Polls an async check in the page (waitForFunction does not wait for promises).
@@ -176,6 +177,45 @@ const local=!!process.env.CHESS_STATIC
    const reply=await page.evaluate(async()=>{const r=await Backend.request('/api/move',{method:'POST',body:JSON.stringify({moves:['e2e4'],bot:'genesis-000'})});return [r.status,(await r.json()).move?.length]})
    assert.deepEqual(reply,[200,4])
   }
+
+  // Account: on the static site the accounts Worker answers (tests/static-server.cjs, as on Cloudflare);
+  // with our own server there are no accounts.
+  await page.click('nav [data-a="account"]')
+  if(!local){
+   await page.waitForSelector('.account .error')
+   assert.match(await page.innerText('.account'),/только на сайте/)
+  }else{
+   const {totp}=await import('../cloud/worker.mjs')
+   const fromBase32=t=>{let bits='';for(const c of t.replace(/\s/g,''))bits+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')
+    return Uint8Array.from({length:Math.floor(bits.length/8)},(_,i)=>parseInt(bits.slice(i*8,i*8+8),2))}
+   const msg=()=>page.innerText('#acc-msg')
+   await page.waitForSelector('#acc-new-nick')
+   await page.fill('#acc-new-nick','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
+   await page.click('[data-x="register"]');assert.equal(await msg(),'Пароли не совпадают')
+   await page.fill('#acc-new-pass2','пароль-123');await page.click('[data-x="register"]')
+   await page.waitForSelector('text=Вы вошли: Тестер')
+   // Codes from the app: the key on screen, a code made from it, recovery codes shown once.
+   await page.click('[data-x="totpstart"]');await page.waitForSelector('#acc-on-code')
+   const secret=fromBase32(await page.innerText('.account-codes'))
+   await page.fill('#acc-on-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="totpon"]')
+   await page.waitForSelector('text=Коды восстановления')
+   assert.equal((await page.innerText('.account-codes')).trim().split('\n').length,8)
+   await page.click('[data-x="recoverydone"]');await page.waitForSelector('[data-x="totpoff"]')
+   await page.click('[data-x="logout"]');await page.waitForSelector('#acc-nick')
+   // Login: wrong password, then the right one asks for the code.
+   await page.fill('#acc-nick','тестер');await page.fill('#acc-pass','не тот пароль');await page.click('[data-x="login"]')
+   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Неверный ник или пароль')
+   await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
+   await page.waitForSelector('#acc-code:visible')
+   await page.fill('#acc-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="login"]')
+   await page.waitForSelector('text=Вы вошли: Тестер')
+   // The session is a cookie the page cannot read; it survives a reload.
+   assert.equal(await page.evaluate(()=>document.cookie),'')
+   await page.reload();await page.click('nav [data-a="account"]');await page.waitForSelector('text=Вы вошли: Тестер')
+   // Not the owner: the cloud lab is closed.
+   assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
+  }
+  await page.click('nav [data-a="home"]')
 
   // Phone layout: no horizontal scrolling.
   await page.setViewportSize({width:375,height:812})

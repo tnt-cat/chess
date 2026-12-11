@@ -184,3 +184,9 @@ dialog.profile-dialog { width:min(760px,calc(100% - 20px));max-height:90dvh;over
 .report-chart .report-axis { stroke:var(--line);stroke-width:1; }
 .report-chart button i { width:5px;height:5px;left:50%;right:auto;transform:translate(-50%,-50%);border-radius:50%;background:var(--mint); }
 .report-chart .here i { width:8px;height:8px; }
+/* Account (plain working layout; ChatGPT restyles) */
+.account-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-bottom:16px}
+.account-cards .card{padding:20px}
+.account .field{display:block}
+.account .field span{font-size:14px;color:var(--dim)}
+.account-codes{background:#14191f;border-radius:8px;padding:12px;font-size:16px;letter-spacing:1px;user-select:all;white-space:pre-wrap}

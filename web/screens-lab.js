@@ -452,8 +452,8 @@
    (x.teachers?.length?'<div>'+pcIcon('book-open')+'<span>Учителя</span> '+x.teachers.map(link).join(' ')+'</div>':'')+
    (elo?'<div>'+pcIcon('analysis')+'<span>Интервал Elo</span><strong>'+num(elo[0])+'–'+num(elo[1])+'</strong>'+esc(x.elo.limit||'')+'</div>':'')+'</div>'
   const actions=x.playable&&!x.demo?b('playbot','Сыграть с этим ботом','primary'):''
-  return b('back','‹ Все боты')+'<article class="lab-card bot-detail"><header class="bot-detail-top"><div class="bot-ident bot-feature">'+botIdentity(x)+'</div>'+
-   botBadges(x)+actions+'</header>'+demoMark(x.demo)+botMetrics(x)+context+
+  return b('back','‹ Все боты')+'<article class="lab-card bot-detail"><div class="bot-detail-top"><div class="bot-ident bot-feature">'+botIdentity(x)+'</div>'+
+   botBadges(x)+actions+'</div>'+demoMark(x.demo)+botMetrics(x)+context+
    (x.version?'<p class="bot-caption">Версия '+esc(x.version)+'</p>':'')+
    botSection('win','Титулы',botTitles(awards,true))+
    (skills.length?botSection('evo-tactic','Навыки','<div class="bot-skills">'+skills.map(s=>'<article>'+skillArt(s.code)+
@@ -562,42 +562,15 @@
  function bindHall(room){
   if(!room)return
   paintHall(room);markHall(room)
-  let drag,frame
   const reset=()=>resetHall(room)
   room.querySelector('.hall-reset').addEventListener('click',reset)
   room.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();reset()}})
-  room.addEventListener('pointerdown',e=>{
-   if(e.button!==0||!e.isPrimary||e.target.closest('.hall-reset'))return
-   drag={id:e.pointerId,startX:e.clientX,startY:e.clientY,x:hallCamera.x,y:hallCamera.y,width:room.clientWidth,height:room.clientHeight,moved:false}
-  })
-  room.addEventListener('pointermove',e=>{
-   if(!drag||drag.id!==e.pointerId)return
-   const dx=e.clientX-drag.startX,dy=e.clientY-drag.startY
-   if(!drag.moved){
-    if(Math.hypot(dx,dy)<7)return
-    drag.moved=true
-    room.setPointerCapture(e.pointerId)
-    room.classList.add('dragging')
-   }
-   const clamp=(value,limit)=>Math.min(limit,Math.max(-limit,value))
-   hallCamera.x=clamp(drag.x+100*dx/drag.width,46*hallCamera.zoom-38)
-   hallCamera.y=clamp(drag.y+100*dy/drag.height,45*hallCamera.zoom-40)
-   if(!frame)frame=requestAnimationFrame(()=>{frame=0;paintHall(room)})
-  })
-  const release=e=>{
-   if(!drag||drag.id!==e.pointerId)return
-   drag=null
-   room.classList.remove('dragging')
-  }
-  room.addEventListener('pointerup',release)
-  room.addEventListener('pointercancel',release)
-  room.addEventListener('lostpointercapture',release)
  }
  function hallHtml(){
   if(C.overview.demo)return demoOnly
   const h=C.hall
   if(!h)return '<p>Загрузка…</p>'
-  const titles=['hunter','guardian','oracle','phoenix','main-champion','alpha-prime','absolute-alpha','apex-sovereign']
+  const titles=['hunter','guardian','oracle','phoenix','main-champion','alpha-prime','absolute-alpha','sovereign']
   const slots=[[8,77],[18.2,72.5],[28,68.8],[37.5,64.8],[62.5,64.8],[72,68.8],[81.8,72.5],[92,77]]
   const hasAlphas=!!h.alphas.length,showAlphas=hasAlphas&&C.hallView==='alphas'
   const lastPage=Math.max(0,Math.ceil(h.alphas.length/slots.length)-1),page=Math.min(lastPage,C.hallPage)
@@ -615,41 +588,51 @@
    }).join('')
    : titles.map((code,i)=>{
     const title=catalog.titles.find(item=>item.code===code)
-    return title?exhibit('hallTitle-'+title.code,title.name,title.code,slots[i]):''
+    return title?exhibit('hallTitle-'+title.code,title.name,title.code==='sovereign'?'apex-sovereign':title.code,slots[i]):''
    }).join('')
   const browse=hasAlphas?'<div class="hall-collections">'+b('hallView-titles','Титулы','option','aria-pressed="'+!showAlphas+'"')+
    b('hallView-alphas','Альфы поколений','option','aria-pressed="'+showAlphas+'"')+'</div>':''
   const pagination=showAlphas&&lastPage?'<div class="hall-pages">'+(page?b('hallPage-'+(page-1),'Предыдущие','option'):'')+
    '<span>'+(page+1)+' / '+(lastPage+1)+'</span>'+(page<lastPage?b('hallPage-'+(page+1),'Следующие','option'):'')+'</div>':''
   return '<section class="hall-room" aria-label="Зал славы"><div class="hall-scene"><div class="hall-backdrop" aria-hidden="true"></div>'+
-   wings+exhibit('hallTitle-sovereign','Sovereign','sovereign',[50,90],true)+'</div>'+
-   '<h2 class="hall-room-name">Hall of Fame</h2><button class="hall-reset" type="button" title="Вернуться к общему виду (Esc)">Общий вид</button></section>'+
+   '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','sovereign',[50,90],true)+'</div>'+
+   '<button class="hall-reset" type="button" title="Вернуться к общему виду (Esc)">Общий вид</button></section>'+
    browse+pagination+
    '<div id="hall-disclosure" aria-live="polite">'+hallExhibit(h)+'</div>'+
    (h.legends.length?'<div class="hall-owners"><strong>Legends</strong>'+h.legends.map((e,i)=>b('hallLegend-'+i,esc(e.label),'option')).join('')+'</div>':'')
  }
+
  function treeHtml(){
   if(C.overview.demo)return demoOnly
-  const tree=C.tree
-  if(!tree)return '<p>Загрузка…</p>'
-  const nodes=tree.nodes.filter(n=>n.kind!=='sandbox'),index=new Map(nodes.map(n=>[n.id,n])),bots=new Map((C.bots||[]).map(n=>[n.id,n])),kids=new Map()
-  for(const n of nodes)if(n.parent&&index.has(n.parent)){
-   if(!kids.has(n.parent))kids.set(n.parent,[])
-   kids.get(n.parent).push(n)
+  if(!C.tree)return '<p>Загрузка…</p>'
+  const nodes=C.tree.nodes.filter(n=>n.kind!=='sandbox'),index=new Map(nodes.map(n=>[n.id,n]))
+  const bots=new Map((C.bots||[]).map(n=>[n.id,n])),children=new Map(),roots=[]
+  const order=(a,b)=>a.born-b.born||String(a.code).localeCompare(String(b.code),undefined,{numeric:true})
+  for(const node of nodes){
+   if(node.parent&&index.has(node.parent)){
+    if(!children.has(node.parent))children.set(node.parent,[])
+    children.get(node.parent).push(node)
+   }else roots.push(node)
   }
-  const roots=nodes.filter(n=>!n.parent||!index.has(n.parent)),seen=new Set()
-  const item=n=>{
-   if(seen.has(n.id))return ''
-   seen.add(n.id)
-   const kidsHtml=(kids.get(n.id)||[]).filter(child=>C.treeAll||child.lineAlive)
-    .sort((a,b)=>a.born-b.born||String(a.code).localeCompare(String(b.code),undefined,{numeric:true})).map(item).join('')
-   const bot=bots.get(n.id)||{id:n.id,kind:n.kind,name:n.label}
-   const gen=n.generations?.at(-1)||bot.generation?.active||bot.generation?.born||(Number.isFinite(n.born)?'G'+n.born:'—')
-   return '<li>'+b('bot-'+n.id,botAvatar(bot)+'<span><strong>'+esc(n.label)+'</strong><small>'+esc(gen)+' · Elo '+num(botElo(bot,bot.elo?.value??n.elo?.value??n.elo))+'</small></span>','family-card'+(!n.lineAlive?' retired':''))+
-    (kidsHtml?'<ul>'+kidsHtml+'</ul>':'')+'</li>'
+  const seen=new Set()
+  function branch(node,root=false){
+   if(seen.has(node.id))return ''
+   seen.add(node.id)
+   const bot=bots.get(node.id)||{id:node.id,kind:node.kind,name:node.label}
+   const gen=node.generations?.at(-1)||bot.generation?.active||bot.generation?.born||(Number.isFinite(node.born)?'G'+node.born:'—')
+   const label=bot.name||node.label
+   const rating=num(botElo(bot,bot.elo?.value??node.elo?.value??node.elo))
+   const self=b('bot-'+node.id,botAvatar(bot)+'<span><strong>'+esc(label)+'</strong><small>'+esc(gen)+' · Elo '+rating+'</small></span>',
+    'family-card'+(!node.lineAlive?' retired':''),'title="'+esc(node.label)+'"')
+   const group=(children.get(node.id)||[]).filter(child=>C.treeAll||child.lineAlive).sort(order)
+   if(!group.length)return '<li>'+self+'</li>'
+   const list='<ul class="family-descendants">'+group.map(child=>branch(child)).join('')+'</ul>'
+   const title=pcIcon('evo-recovery')+'<span>Потомки '+(root?esc(label):'')+'</span><b>'+group.length+'</b>'
+   return '<li>'+self+(root?'<div class="family-branch"><div class="family-branch-label">'+title+'</div>'+list+'</div>':
+    '<details class="family-branch"><summary class="family-branch-label">'+title+'</summary>'+list+'</details>')+'</li>'
   }
   return '<div class="family-heading"><h2>Родословная</h2>'+b('treeall',C.treeAll?'Только живые ветки':'Показать вымершие ветки','option')+'</div>'+
-   (roots.length?'<div class="family-scroll" tabindex="0" aria-label="Дерево ботов"><ul class="family-tree">'+roots.map(item).join('')+'</ul></div>':'<p>Связи появятся с потомками первого поколения.</p>')
+   (roots.length?'<div class="family-map tree" aria-label="Дерево ботов"><ul class="family-roots">'+roots.sort(order).map(node=>branch(node,true)).join('')+'</ul></div>':'<p>Потомков пока нет.</p>')
  }
 
  // ---------- Time Machine ----------
@@ -657,49 +640,74 @@
   const def=GENES.find(x=>x[0]===g.key)
   return def?def[1]+(g.index!=null&&def[2]?' · '+def[2][g.index]:''):g.path
  }
+
  function timeHtml(){
   if(C.overview.demo)return demoOnly
   const h=C.history
   if(!h)return '<p>Загрузка…</p>'
-  let html='<h2>Поколения во времени</h2><p><small>Elo внутренний: у разных поколений общий только якорь GENESIS-000 = 1500, поэтому сравнивайте осторожно.</small></p>'
-  html+=h.generations.length?'<table class="lab-table"><tr><th>Поколение</th><th class="num">Ботов</th><th class="num">Партий в матче</th><th>Альфа</th><th class="num">Elo Альфы</th><th class="num">Средний Elo</th><th>Матчи: партиями / тай-брейк / посев</th><th>Лучшие навыки</th></tr>'+
-   h.generations.map(g=>'<tr><td>'+genLink(g.id)+(g.status!=='finished'?' <small>'+esc(st(g.status))+'</small>':'')+'</td><td class="num">'+g.size+'</td><td class="num">'+2*g.matchPairs+'</td><td>'+(g.champion?botLink(g.champion,g.championLabel):'—')+'</td><td class="num">'+num(g.championElo)+'</td><td class="num">'+num(g.meanElo)+'</td><td>'+
-    (g.decidedBy.games||0)+' / '+(g.decidedBy.tiebreak||0)+' / '+(g.decidedBy.seed||0)+'</td><td><small>'+Object.entries(g.bestSkills).map(([k,v])=>esc(SKILL_NAMES[k]||k)+': '+esc(v.label)+' '+num(v.score)).join('<br>')+'</small></td></tr>').join('')+'</table>':'<p>Поколений ещё нет.</p>'
+  const timeline=h.generations.slice().reverse().map(g=>{
+   const best=Object.entries(g.bestSkills||{})
+   const metrics=labMetric('friends','Боты',g.size)+labMetric('local','Партий в матче',2*g.matchPairs)+
+    labMetric('analysis','Elo Альфы',num(g.championElo))+labMetric('chart-no-axes-combined','Средний Elo',num(g.meanElo))
+   const decided=g.decidedBy||{}
+   return '<article class="timeline-card lab-card"><div class="timeline-card-head">'+generationBadge(g.id)+
+    (g.champion?'<div class="timeline-champion">'+pcIcon('evo-alpha')+botLink(g.champion,g.championLabel)+'</div>':'<small>'+esc(st(g.status))+'</small>')+
+    b('gen-'+g.id,'Открыть','option','aria-label="Открыть '+esc(g.id)+'"')+'</div>'+
+    '<dl class="bot-metrics">'+metrics+'</dl>'+
+    (decided.games||decided.tiebreak||decided.seed?'<div class="timeline-counts"><span>Решено партиями <b>'+(decided.games||0)+'</b></span><span>Тай-брейком <b>'+(decided.tiebreak||0)+'</b></span><span>Посевом <b>'+(decided.seed||0)+'</b></span></div>':'')+
+    (best.length?'<div class="timeline-skills">'+best.map(([code,value])=>'<span title="'+esc(SKILL_NAMES[code]||code)+'">'+skillArt(code)+esc(value.label)+' <b>'+num(value.score)+'</b></span>').join('')+'</div>':'')+'</article>'
+  }).join('')
   const all=(C.bots||[]).slice().sort((a,b)=>(a.code||'').localeCompare(b.code||'',undefined,{numeric:true}))
   const options=sel=>all.map(x=>'<option value="'+esc(x.id)+'"'+(x.id===sel?' selected':'')+'>'+esc(x.label||x.name)+'</option>').join('')
   const champs=h.generations.filter(g=>g.champion).map(g=>g.champion)
-  html+='<h2>Сравнить двух ботов</h2><div class="lab-card"><label>Бот A <select id="cmpA">'+options(C.cmpA||champs.at(-1)||'genesis-000')+'</select></label> '+
-   '<label>Бот B <select id="cmpB">'+options(C.cmpB||champs.at(-2)||'genesis-000')+'</select></label> '+b('compare','Сравнить','primary')+'</div>'
+  let html='<section class="timeline"><h2>Поколения во времени</h2>'+(timeline||'<p>Поколений ещё нет.</p>')+'</section>'+
+   '<section class="lab-card timeline-compare"><h2>'+pcIcon('evo-cross')+'Сравнить ботов</h2><div class="match-form">'+
+   '<label>Первый бот<select id="cmpA">'+options(C.cmpA||champs.at(-1)||'genesis-000')+'</select></label>'+
+   '<label>Второй бот<select id="cmpB">'+options(C.cmpB||champs.at(-2)||'genesis-000')+'</select></label>'+b('compare','Сравнить','primary')+'</div></section>'
   const c=C.cmp
   if(!c)return html
-  const card=x=>'<div class="lab-card"><h3>'+botLink(x.id,x.label)+'</h3><small>'+esc(KIND_NAMES[x.kind]||x.kind)+(x.generation?.born?' · рождён '+esc(x.generation.born):'')+(x.generation?.active?' · последнее поколение '+esc(x.generation.active):'')+'</small>'+
-   (x.elo?'<p>Elo '+num(x.elo.value)+' <small>['+num(x.elo.interval[0])+'–'+num(x.elo.interval[1])+'] в '+esc(x.generation.active)+'</small></p>':'')+'<div>'+(x.titles||[]).map(chip).join('')+'</div>'+
-   ((x.skills||[]).length?'<p><small>'+x.skills.map(s=>esc(SKILL_NAMES[s.code]||s.code)+' '+num(s.score)).join(' · ')+'</small></p>':'')+'</div>'
+  const compareCard=x=>'<article class="lab-card timeline-compare-bot">'+b('bot-'+x.id,botIdentity(x),'bot-ident')+botBadges(x)+botMetrics(x)+
+   (x.elo?.interval?'<p>Интервал Elo <strong>'+num(x.elo.interval[0])+'–'+num(x.elo.interval[1])+'</strong></p>':'')+
+   botTitles(x.titles||[],true)+
+   ((x.skills||[]).length?'<div class="timeline-skills">'+x.skills.map(s=>'<span>'+skillArt(s.code)+esc(SKILL_NAMES[s.code]||s.code)+' <b>'+num(s.score)+'</b></span>').join('')+'</div>':'')+'</article>'
   const hh=c.headToHead
-  html+='<div class="lab-grid">'+card(c.a)+card(c.b)+'</div>'
-  html+='<h3>Гены, которые отличаются ('+c.genes.length+' из 30)</h3>'+(c.genes.length?'<table class="lab-table"><tr><th>Ген</th><th class="num">'+esc(c.a.code||'A')+'</th><th class="num">'+esc(c.b.code||'B')+'</th></tr>'+c.genes.map(g=>'<tr><td>'+esc(geneName(g))+'</td><td class="num">'+g.a+'</td><td class="num">'+g.b+'</td></tr>').join('')+'</table>':'<p>Гены одинаковые.</p>')
-  html+='<h3>Личные встречи</h3>'+(hh.games.length?'<p>'+esc(c.a.label)+' <b>'+num(hh.points[0],1)+' : '+num(hh.points[1],1)+'</b> '+esc(c.b.label)+' <small>('+hh.games.length+' партий, Evolution Core и Sandbox)</small></p><div class="row">'+hh.games.map((g,i)=>b('game-'+g.id,(i+1)+': '+esc(g.result))).join('')+'</div>':'<p>Друг с другом ещё не играли.</p>')
-  html+='<div class="lab-card"><h3>Сыграть матч сейчас</h3><p><small>Равные условия для обоих: одинаковые дебюты и лимит узлов. Идёт в Sandbox — на рейтинг, места и титулы не влияет.</small></p>'+
-   '<label>Партий <select id="cmpGames"><option>4</option><option selected>10</option><option>20</option></select></label> <label>Узлов на ход <input id="cmpNodes" type="number" min="500" max="50000" step="500" value="5000"></label> '+b('cmpmatch','Запустить матч','primary')+'</div>'
+  html+='<div class="timeline-bots">'+compareCard(c.a)+compareCard(c.b)+'</div>'
+  html+=botSection('flask-conical','Различия в генах · '+c.genes.length+' / 30',c.genes.length?
+   '<div class="gene-grid">'+c.genes.map(g=>'<article class="gene-group"><h4>'+esc(geneName(g))+'</h4><dl><div><dt>'+esc(c.a.code||'Первый бот')+'</dt><dd>'+esc(g.a)+'</dd></div><div><dt>'+esc(c.b.code||'Второй бот')+'</dt><dd>'+esc(g.b)+'</dd></div></dl></article>').join('')+'</div>':'<p>Гены совпадают.</p>')
+  html+=botSection('local','Личные встречи',hh.games.length?'<div class="match-result"><span>'+esc(c.a.label)+'</span><strong>'+num(hh.points[0],1)+' : '+num(hh.points[1],1)+'</strong><span>'+esc(c.b.label)+'</span></div><div class="row">'+
+   hh.games.map((g,i)=>b('game-'+g.id,'Партия '+(i+1)+' · '+esc(g.result),'option')).join('')+'</div>':'<p>Личных встреч пока нет.</p>')
+  html+=botSection('lab','Сыграть матч в Sandbox','<div class="match-form"><label>Партий<select id="cmpGames"><option>4</option><option selected>10</option><option>20</option></select></label>'+
+   '<label>Узлов на ход<input id="cmpNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('cmpmatch','Запустить матч','primary')+'</div>')
   return html
  }
 
  // ---------- Alpha League (brief §10.3) ----------
+
  function leagueHtml(){
   if(C.overview.demo)return demoOnly
   const h=C.hall
   if(!h)return '<p>Загрузка…</p>'
-  const alphas=[];for(const a of h.alphas)if(!alphas.some(x=>x.bot===a.bot))alphas.push(a)
-  let html='<p>Alpha League — Альфа против прежних Альф (до 8), одинаковые лимиты и дебюты. Пока это проверка для владельца: титул Absolute Alpha не выдаётся, протокол ещё не утверждён (бриф §10.3). На места и титулы поколений не влияет.</p>'
-  html+='<h2>Альфы</h2>'+(alphas.length?'<table class="lab-table"><tr><th>Бот</th><th>Альфа в</th></tr>'+alphas.map(a=>'<tr><td>'+botLink(a.bot,a.label)+'</td><td>'+h.alphas.filter(x=>x.bot===a.bot).map(x=>genLink(x.generation)).join(', ')+'</td></tr>').join('')+'</table>':'<p>Пока нет ни одной Альфы.</p>')
-  if(alphas.length<2)html+='<p class="lab-card">Для лиги нужны минимум две разные Альфы (разные боты). Сейчас: '+alphas.length+'. Проведите ещё поколения.</p>'
-  else html+='<div class="lab-card"><h3>Провести Alpha League</h3><label>Претендент <select id="lgBot">'+alphas.map(a=>'<option value="'+esc(a.bot)+'">'+esc(a.label)+'</option>').join('')+'</select></label> '+
-   '<label>Партий с каждой Альфой <select id="lgGames"><option>4</option><option>10</option><option selected>20</option></select></label> <label>Узлов на ход <input id="lgNodes" type="number" min="500" max="50000" step="500" value="5000"></label> '+b('league','Запустить','primary')+
-   '<p><small>По брифу: 20 партий с каждой из 8 прежних Альф = 160 партий. 20 партий — первичная проверка, не доказательство небольшого превосходства.</small></p></div>'
+  const alphas=[...new Map(h.alphas.map(a=>[a.bot,a])).values()]
+  const field=alphas.length?'<div class="league-roster">'+alphas.map(a=>{
+   const bot=C.bots.find(x=>x.id===a.bot)||{id:a.bot,name:a.label}
+   const generations=h.alphas.filter(x=>x.bot===a.bot).map(x=>genLink(x.generation)).join('')
+   return '<article>'+b('bot-'+a.bot,botAvatar(bot,true)+'<strong>'+esc(a.label)+'</strong>','league-bot')+
+    '<div class="league-gens">'+generations+'</div></article>'
+  }).join('')+'</div>':''
+  const form=alphas.length<2?'<p class="league-ready">Для старта нужны две Альфы <b>'+alphas.length+' / 2</b></p>':
+   '<div class="match-form"><label>Претендент<select id="lgBot">'+alphas.map(a=>'<option value="'+esc(a.bot)+'">'+esc(a.label)+'</option>').join('')+'</select></label>'+
+   '<label>Партий на соперника<select id="lgGames"><option>4</option><option>10</option><option selected>20</option></select></label>'+
+   '<label>Узлов на ход<input id="lgNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('league','Запустить лигу','primary')+'</div>'
+  let html='<section class="league-stage"><div class="league-body"><div class="league-heading">'+titleArt('absolute-alpha')+
+   '<h2>Alpha League</h2></div>'+field+form+'</div></section>'
   const jobs=C.jobs||[]
-  html+='<h2>Проведённые лиги</h2>'+(jobs.length?jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+esc(nameOf(j.bots[0]))+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий с каждой · '+j.nodes+' узлов на ход</small>'+
-   (j.status==='running'?'<div class="progress"><span style="width:'+Math.round(100*j.progress.done/Math.max(1,j.progress.total))+'%"></span></div>':'')+
-   '<table class="lab-table"><tr><th>Соперник</th><th class="num">Претендент</th><th class="num">Соперник</th></tr>'+j.pairs.map(p=>'<tr><td>'+esc(nameOf(p.b))+'</td><td class="num">'+num(p.points[0],1)+'</td><td class="num">'+num(p.points[1],1)+'</td></tr>').join('')+'</table></div>').join(''):'<p>Ещё не проводились.</p>')
+  html+='<section class="league-history"><h2>Проведённые лиги</h2>'+(jobs.length?jobs.map(j=>{
+   const total=Math.max(1,j.progress?.total||0),done=j.progress?.done||0
+   return '<article class="lab-card league-report"><div class="league-report-head"><strong>'+esc(nameOf(j.bots[0]))+'</strong><span>'+esc(j.id)+' · '+esc(st(j.status))+'</span></div>'+
+    '<div class="timeline-counts"><span>Партий на соперника <b>'+esc(j.gamesPerPair)+'</b></span><span>Узлов на ход <b>'+esc(j.nodes)+'</b></span></div>'+
+    (j.status==='running'?'<progress value="'+done+'" max="'+total+'" aria-label="Ход лиги"></progress>':'')+
+    '<div class="league-pairs">'+j.pairs.map(p=>'<div>'+botLink(p.b,nameOf(p.b))+'<strong>'+num(p.points[0],1)+' : '+num(p.points[1],1)+'</strong></div>').join('')+'</div></article>'
+  }).join(''):'<p>Лиг пока нет.</p>')+'</section>'
   return html
  }
 
@@ -757,17 +765,17 @@
  }
  function bindLabTabs(strip){
   strip.addEventListener('wheel',event=>{
-   if(event.ctrlKey||event.shiftKey||Math.abs(event.deltaX)>Math.abs(event.deltaY))return
-   const previous=strip.scrollLeft
-   const delta=event.deltaY*(event.deltaMode===1?24:event.deltaMode===2?strip.clientWidth:1)
-   strip.scrollLeft+=delta
-   if(strip.scrollLeft!==previous)event.preventDefault()
+   if(event.ctrlKey)return
+   event.preventDefault()
+   const movement=Math.abs(event.deltaX)>Math.abs(event.deltaY)?event.deltaX:event.deltaY
+   const scale=event.deltaMode===1?24:event.deltaMode===2?strip.clientWidth:1
+   strip.scrollLeft+=movement*scale
   },{passive:false})
  }
  function drawCore(){
   if(ui.current!=='core'||!ui.root)return
   const oldStage=ui.root.querySelector('.evo-bracket-scroll'),scrollLeft=oldStage?.scrollLeft||0
-  const offsets=Object.fromEntries(['.lab-tabs','.family-scroll'].map(k=>[k,ui.root.querySelector(k)?.scrollLeft||0]))
+  const offsets=Object.fromEntries(['.lab-tabs'].map(k=>[k,ui.root.querySelector(k)?.scrollLeft||0]))
   const previousFocus=document.activeElement
   const action=previousFocus?.closest('.evo-bracket [data-x]')?.dataset.x
   const tabs=[['live','Evolution Live'],['generations','Поколения'],['bots','Боты'],['skills','Skill Arenas'],['titles','Титулы'],['hall','Hall of Fame'],['tree','Родословная'],['time','Машина времени'],['league','Alpha League'],['control','Управление']]

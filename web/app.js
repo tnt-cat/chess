@@ -20,7 +20,7 @@ document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbe
 $('aside').insertAdjacentHTML('beforeend','<p id="warning" role="status"></p>')
 $('#panel').insertAdjacentHTML('afterend','<section id="analysis"></section>')
 
-function modal(title,body){dialog.classList.remove('profile-dialog');$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
+function modal(title,body){dialog.classList.remove('profile-dialog','settings-dialog');$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
 function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice(0,cursor)||[])board.move(m);selected=''}
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
@@ -87,7 +87,9 @@ function menu(){
   '<div class="pc-shortcuts">'+btn('online',pcIcon('online')+'По сети','option')+btn('choose-bot',pcIcon('bot')+'С ботом','option')+'</div></div>'+
   '<div class="pc-board-preview" aria-hidden="true">'+tiles+'</div></section>'+
   (game&&!game.result?btn('resume',pcIcon('history')+'Продолжить партию','pc-resume option'):'')+
-  '<section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+records(4)+'</section>'
+  '<div class="pc-home-columns"><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+records(4)+'</section>'+
+  '<section class="pc-friends"><h2>'+pcIcon('friends')+'Друзья</h2><p class="friend-placeholder"><span>Список пока недоступен</span>'+
+  btn('friends','Вызов','option','disabled')+'</p></section></div>'
 }
 const verdictMark=row=>{
  const verdict=/^(Неточность|Ошибка|Зевок)/.exec(row?.verdict||'')?.[1]
@@ -421,10 +423,19 @@ function editProfile(){
   '<label>Своя картинка<input type="file" id="customAvatar" accept="image/png,image/jpeg,image/webp"></label><p id="avatarStatus" role="status"></p>'+
   btn('resetAvatar','Вернуть фигуру','option')+btn('saveProfile','Сохранить','primary'))
 }
+
 function settings(){
- const select=(key,label,options)=>'<label>'+label+'<select id="'+key+'">'+options.map(([v,t])=>'<option value="'+v+'" '+(Number(prefs[key])===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'
- modal('Настройки',select('theme','Цвет доски',[[0,'Шалфей'],[1,'Орех'],[2,'Сланец']])+select('speed','Перемещение фигур',[[0,'Без анимации'],[100,'Быстро'],[180,'Обычно'],[320,'Медленно']])+
- [['coords','Координаты'],['hints','Возможные ходы'],['sound','Звуки ходов и результата'],['botPause','Бот делает паузу, будто думает']].map(([k,t])=>'<div><label><input type="checkbox" id="'+k+'" '+(prefs[k]?'checked':'')+'> '+t+'</label></div>').join(''))
+ const toggles=(items)=>items.map(([key,iconName,label])=>'<label class="setting-control">'+pcIcon(iconName)+'<span>'+label+'</span>'+
+  '<input type="checkbox" id="'+key+'" '+(prefs[key]?'checked':'')+'></label>').join('')
+ const select=(key,iconName,label,options)=>'<label class="setting-control">'+pcIcon(iconName)+'<span>'+label+'</span><select id="'+key+'">'+
+  options.map(([v,t])=>'<option value="'+v+'" '+(Number(prefs[key])===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'
+ const block=(iconName,title,controls)=>'<section class="setting-group"><h3>'+pcIcon(iconName)+title+'</h3>'+controls+'</section>'
+ modal('Настройки','<div class="settings-grid">'+
+  block('local','Доска',select('theme','evo-start','Цвет доски',[[0,'Шалфей'],[1,'Орех'],[2,'Сланец']])+
+   toggles([['coords','evo-cross','Координаты'],['hints','lightbulb','Возможные ходы']]))+
+  block('evo-next','Игра',select('speed','blitz','Анимация ходов',[[0,'Без анимации'],[100,'Быстро'],[180,'Обычно'],[320,'Медленно']])+
+   toggles([['sound','flag','Звуки ходов и результата'],['botPause','rapid','Пауза перед ходом бота']]))+'</div>')
+ dialog.classList.add('settings-dialog')
 }
 function historyDialog(){modal('История партий',records())}
 function replaceGame(fn){

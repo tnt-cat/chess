@@ -1,7 +1,7 @@
 // End-to-end check in a real browser against a running server:
 //   target/release/chess-server &   then   node tests/e2e.cjs
 // or against the static site without our server (everything runs in the browser):
-//   scripts/build-site.sh; node tests/static-server.cjs dist/site/public 3211 &
+//   scripts/build-site.sh; CHESS_TEST_OWNER=Владелец node tests/static-server.cjs dist/site/public 3211 &
 //   CHESS_URL=http://127.0.0.1:3211 CHESS_STATIC=1 node tests/e2e.cjs
 // Fails on any page error or console error, including CSP violations.
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os')
@@ -67,8 +67,19 @@ const local=!!process.env.CHESS_STATIC
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('nav [data-a="playmenu"]')
 
+  // Static site: Evolution Core is the owner's only; the owner's lab runs in this browser and is kept in the cloud.
+  if(local){
+   await page.click('nav [data-a="core"]')
+   await page.waitForSelector('text=Evolution Core — только для владельца')
+   const refused=await page.evaluate(async()=>(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status)
+   assert.equal(refused,403)
+   await page.evaluate(()=>Account.register('Владелец','пароль-владельца'))
+   assert.equal((await page.evaluate(()=>Account.me())).role,'owner')
+   await page.click('nav [data-a="home"]')
+  }
+
   // Evolution Core: a tiny generation (4 bots, 500 nodes) runs to the end on the server
-  // (static site: in this browser, saved in IndexedDB).
+  // (static site: in this browser, saved in the cloud).
   await page.click('nav [data-a="core"]')
   await page.waitForSelector('.core #labSize')
   await page.fill('#labSize','4');await page.fill('#labNodes','500')
@@ -168,19 +179,38 @@ const local=!!process.env.CHESS_STATIC
   await click('retry');await click('restore')
   assert.equal(await page.locator('.plot button').count(),5)
 
-  // Static site: the lab survives a reload (IndexedDB) and a lab bot plays from the browser.
+  // Static site: the lab is saved to the cloud and survives a reload; a lab bot plays from the browser.
   if(local){
+   assert.deepEqual(await page.evaluate(async()=>(await Backend.request('/local/flush',{method:'POST',body:'{}'})).json()),{saved:true})
+   const stored=await page.evaluate(async()=>(await (await fetch('/api/cloud/lab')).json()).files.map(f=>f.name).sort())
+   assert.deepEqual(stored,['G1.json','bots.json','sandbox.json'])
    await page.reload()
    await page.waitForSelector('nav [data-a="playmenu"]')
    const kept=await page.evaluate(async()=>{const l=await Data.lab();return [l.demo,l.generations.length,l.generations[0].status]})
    assert.deepEqual(kept,[false,1,'finished'])
    const reply=await page.evaluate(async()=>{const r=await Backend.request('/api/move',{method:'POST',body:JSON.stringify({moves:['e2e4'],bot:'genesis-000'})});return [r.status,(await r.json()).move?.length]})
    assert.deepEqual(reply,[200,4])
+   // Another device of the owner watches the lab and can move it to itself; the first one then watches.
+   const other=await browser.newPage()
+   other.on('pageerror',e=>errors.push('other pageerror: '+e.message))
+   await other.goto(base+'/')
+   await other.waitForSelector('nav [data-a="core"]')
+   await other.evaluate(()=>Account.login('Владелец','пароль-владельца'))
+   await other.click('nav [data-a="core"]')
+   await other.waitForSelector('[data-x="cloudtake"]')
+   assert.equal(await other.evaluate(async()=>(await Data.lab()).generations.length),1)
+   await other.click('[data-x="cloudtake"]')
+   await other.waitForSelector('#labSize')
+   assert.equal(await other.evaluate(async()=>(await Data.lab()).access),'owner')
+   await page.evaluate(()=>Backend.request('/local/flush',{method:'POST',body:'{}'}))
+   assert.equal(await page.evaluate(async()=>(await Data.lab()).access),'viewer')
+   await other.close()
   }
 
   // Account: on the static site the accounts Worker answers (tests/static-server.cjs, as on Cloudflare);
   // with our own server there are no accounts.
   await page.click('nav [data-a="account"]')
+  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#acc-new-nick')}
   if(!local){
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
@@ -212,8 +242,9 @@ const local=!!process.env.CHESS_STATIC
    // The session is a cookie the page cannot read; it survives a reload.
    assert.equal(await page.evaluate(()=>document.cookie),'')
    await page.reload();await page.click('nav [data-a="account"]');await page.waitForSelector('text=Вы вошли: Тестер')
-   // Not the owner: the cloud lab is closed.
+   // Not the owner: the cloud lab is closed, Evolution Core cannot start, Sandbox works.
    assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
+   assert.deepEqual(await page.evaluate(async()=>[(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status,(await Backend.request('/api/sandbox')).status]),[403,200])
   }
   await page.click('nav [data-a="home"]')
 

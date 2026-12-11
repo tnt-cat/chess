@@ -207,10 +207,12 @@ const Data=(()=>{
  const compare=(a,b)=>api('/api/lab/compare/'+encodeURIComponent(a)+'/'+encodeURIComponent(b))
  // This device (site without our server only): threads for the lab and statistics. power({threads, name}) saves.
  const power=settings=>api('/local/power',settings)
+ // The owner's lab runs on another device (Data.lab().access==='viewer'): move it to this one.
+ const cloudTake=()=>api('/local/cloud',{take:true})
 
  return {levels,themes,titles,playerStats,puzzleProgress,puzzleSet,puzzleThemes,nextPuzzle,checkPuzzleMove,submitPuzzle,
   lab,bots,bot,generations,generation,tournament,game,labStart,labPause,sandbox,sandboxBot,sandboxJob,sandboxStop,sandboxSettings,
-  hall,tree,history,compare,power,
+  hall,tree,history,compare,power,cloudTake,
   _setLoader(f){loader=f;for(const k in files)delete files[k]}}
 })()
 if(typeof module!=='undefined')module.exports=Data

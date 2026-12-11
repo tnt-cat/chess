@@ -266,6 +266,7 @@
      case 'resume':C.busy=true;drawCore();await Data.labStart({});await loadCore();C.busy=false;poll();break
      case 'pause':await Data.labPause();await loadCore();break
      case 'refresh':await loadCore();await loadTab();break
+     case 'cloudtake':C.busy=true;drawCore();try{await Data.cloudTake()}finally{C.busy=false};await loadCore();await loadTab().catch(()=>{});break
     }
    }catch(e){C.error=e.message;C.busy=false}
    drawCore();poll()
@@ -279,15 +280,18 @@
    '<span>'+esc(label??'—')+'</span></span>'
  }
  const nameOf=id=>{const x=C.bots?.find(x=>x.id===id);return x?.label||x?.name||C.tournament?.names?.[id]||C.liveT?.names?.[id]||id}
+ const cloudNote=o=>o.cloud?.error?'<p class="error">'+esc(o.cloud.error)+'</p>':''
  function controls(){
   const o=C.overview
   if(o.unavailable)return '<p class="lab-card">Сервер лаборатории недоступен: открыт сайт без Rust-сервера. Показаны демо-данные.</p>'
+  if(o.access==='visitor')return '<p class="lab-card">Evolution Core — только для владельца.</p>'
+  if(o.access==='viewer')return '<div class="lab-card"><h3>Работает на устройстве «'+esc(o.cloud?.device||'')+'»</h3>'+b('cloudtake','Перенести сюда','option',C.busy?'disabled':'')+cloudNote(o)+'</div>'
   const last=o.generations.at(-1)
   if(o.running){
    const p=o.progress,bar=(label,d,t)=>t?'<div>'+label+': '+d+' / '+t+'<div class="progress"><span style="width:'+Math.min(100,Math.round(100*d/t))+'%"></span></div></div>':''
    return '<div class="lab-card"><h3>Идёт '+esc(last.id)+' · '+esc(STAGES[p.stage]||p.stage)+(o.pausing?' · ставится на паузу…':'')+'</h3>'+
     bar('Матчи главного турнира (примерно)',p.matches.done,Math.max(p.matches.estimate,p.matches.done))+bar('Испытания арен',p.arenas.done,p.arenas.total)+bar('Recovery',p.recovery.done,p.recovery.total)+
-    '<small>Сыграно партий: '+p.games+' · потоков: '+o.threads+'</small><div class="row">'+b('pause','Пауза')+'</div></div>'
+    '<small>Сыграно партий: '+p.games+' · потоков: '+o.threads+'</small>'+cloudNote(o)+'<div class="row">'+b('pause','Пауза')+'</div></div>'
   }
   if(last&&last.status!=='finished')return '<div class="lab-card"><h3>'+esc(last.id)+' на паузе · '+esc(STAGES[last.stage]||last.stage)+'</h3>'+b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':'')+'</div>'
   const d=o.defaults

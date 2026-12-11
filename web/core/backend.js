@@ -65,7 +65,22 @@ const Backend=(()=>{
   return local(path,init)
  }
 
- if(typeof window!=='undefined')detect()
- return {request,mode:detect,current}
+ // After logging in or out: the lab in this browser saves to the cloud and starts again for the new account
+ // (the owner's lab is in the cloud, other visitors have Sandbox only; core/lab-worker.js).
+ async function restart(){
+  if(!worker)return
+  const old=worker
+  try{await Promise.race([local('/local/close',{method:'POST',body:'{}'}),new Promise(r=>setTimeout(r,15000))])}catch{}
+  old.terminate()
+  if(worker===old)worker=null
+  for(const p of pending.values())p.reject(new Error('Лаборатория перезапускается'))
+  pending.clear()
+ }
+ if(typeof window!=='undefined'){
+  detect()
+  // A hidden page may be closed or frozen: the owner's lab saves to the cloud first.
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&worker)local('/local/flush',{method:'POST',body:'{}'}).catch(()=>{})})
+ }
+ return {request,mode:detect,current,restart}
 })()
 if(typeof module!=='undefined')module.exports=Backend

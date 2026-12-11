@@ -39,6 +39,8 @@ const Account=(()=>{
   return data
  }
  const remember=data=>{if(data&&'nick' in data)who={nick:data.nick??null,role:data.role||'user',totp:!!data.totp};return data}
+ // The lab in this browser depends on the account (owner: the cloud lab; others: Sandbox only).
+ const restartLab=async data=>{if(typeof Backend!=='undefined')await Backend.restart();return data}
 
  return {
   NICK,MIN_PASSWORD,
@@ -46,15 +48,16 @@ const Account=(()=>{
   me:async()=>remember(await call('/api/account/me')),
   known:()=>who,
   isOwner:()=>who?.role==='owner',
-  register:async(nick,password)=>remember(await call('/api/account/register',{nick:checkNick(nick),key:await keyOf(nick,checkPassword(password))})),
+  register:async(nick,password)=>restartLab(remember(await call('/api/account/register',{nick:checkNick(nick),key:await keyOf(nick,checkPassword(password))}))),
   // With codes from the app switched on, the first try without code fails with error.need==='totp'.
   login:async(nick,password,code)=>{
    checkNick(nick)
    const body={nick,key:await keyOf(nick,String(password??''))}
    if(code)body.code=String(code).trim()
-   return remember(await call('/api/account/login',body))
+   return restartLab(remember(await call('/api/account/login',body)))
   },
-  logout:async()=>{await call('/api/account/logout',{});who={nick:null};return who},
+  // The lab saves and gives up the cloud first (that needs the session), and starts again as a visitor's after.
+  logout:async()=>{if(typeof Backend!=='undefined')await Backend.restart();await call('/api/account/logout',{});who={nick:null};if(typeof Backend!=='undefined')await Backend.restart();return who},
   changePassword:async(old,next)=>{
    if(!who?.nick)throw new Error('Сначала войдите')
    return remember(await call('/api/account/password',{key:await keyOf(who.nick,String(old??'')),newKey:await keyOf(who.nick,checkPassword(next))}))

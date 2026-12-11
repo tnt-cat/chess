@@ -1,0 +1,37 @@
+# Makes an account of the site the owner of the lab (Evolution Core, the lab in the cloud); every other account
+# becomes an ordinary one. Run by hand: Actions → Owner → Run workflow → nick (docs/DEPLOY.md).
+# Only people who can write to this repository can run it. The nick is checked before it reaches the database.
+name: Owner
+on:
+  workflow_dispatch:
+    inputs:
+      nick:
+        description: Ник аккаунта на сайте
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  owner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Set the owner in the database
+        env:
+          NICK: ${{ inputs.nick }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CHESS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          sql=$(node -e '
+            const nick=process.env.NICK.trim()
+            if(!/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/.test(nick)){console.error("Ник: 3–20 символов, буквы, цифры, _ и -");process.exit(1)}
+            const key=nick.toLowerCase()
+            process.stdout.write("UPDATE users SET role=CASE WHEN nick_key=\x27"+key+"\x27 THEN \x27owner\x27 ELSE \x27user\x27 END WHERE (role=\x27owner\x27 OR nick_key=\x27"+key+"\x27) AND EXISTS(SELECT 1 FROM users WHERE nick_key=\x27"+key+"\x27); SELECT nick, role FROM users WHERE role=\x27owner\x27;")')
+          npx --yes wrangler@4.172.1 d1 execute chess-cloud --remote --json --command "$sql" > result.json
+          node -e '
+            const out=JSON.parse(require("fs").readFileSync("result.json","utf8"))
+            const owners=out.at(-1).results
+            // A nick that is not registered changes nothing (the current owner stays).
+            console.log("Владелец:",owners.map(r=>r.nick).join(", ")||"никого")
+            if(!owners.some(r=>r.nick.toLowerCase()===process.env.NICK.trim().toLowerCase())){console.log("::error::Аккаунт с таким ником не найден — сначала зарегистрируйся на сайте");process.exit(1)}'

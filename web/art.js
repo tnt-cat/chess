@@ -1,27 +1,3 @@
-const paths={
- home:'M3 10h4V4h4v6h3V4h4v6h3l-3 4v5H6v-5z M4 21h16',
- core:'M6 2c0 10 12 10 12 20M18 2c0 10-12 10-12 20M7 5h10M7 19h10M10 9h4M10 15h4',
- lab:'M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
- bot:'M5 8h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2v-8q0-2 2-2M12 8V4M11 4h2M8 13v2M16 13v2M1 12v4M23 12v4',
- people:'M15 20v-2a6 5 0 0 0-12 0v2M12.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4q6 3 0 7M17 14q5 1 5 6',
- clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
- history:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l4 2',
- flip:'M3 7h17l-4-4M21 17H4l4 4',
- file:'M5 2h9l5 5v15H5zM14 2v6h5M9 13h6M9 17h5',
- gear:'M3 6h5m4 0h9M3 18h10m4 0h4M8 4h4v4H8zM13 16h4v4h-4z',
- arrow:'M4 12h16m-6-6 6 6-6 6',plus:'M12 4v16M4 12h16',check:'M4 12l5 5L20 6',
- user:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21q0-7 8-7t8 7',
- board:'M3 3h18v18H3zM3 12h18M12 3v18'
-}
-const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
-Object.assign(paths,{
- playmenu:'M7 4l13 8-13 8z',puzzles:'M4 4h6a3 3 0 1 1 4 0h6v6a3 3 0 1 0 0 4v6H4z',
- learn:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
- analysis:'M4 20V4m0 16h17M8 15l4-5 4 2 5-7',archive:paths.history,settings:paths.gear,
- online:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
- friends:paths.people,position:paths.board,local:paths.people,
- home:'M3 11l9-8 9 8v10h-6v-7H9v7H3z'
-})
 // Original silhouettes with a common stepped base and separate inset highlights.
 const shapes={
  p:'<path d="M16 43q1-6 6-10l1-5a5 5 0 0 1-1-8 9 9 0 1 1 12 0 5 5 0 0 1-1 8l1 5q5 4 6 10Z"/><path class="line" d="M22 27h12"/>',
@@ -35,3 +11,9 @@ function piece(t,c){
  const dark=c==='b'
  return '<svg aria-hidden="true" class="man '+(dark?'black':'white')+'" viewBox="0 0 56 56" fill="'+(dark?'#29292c':'#fffdf4')+'" stroke="#161619" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round">'+shapes[t]+'<path d="M14 42h28l3 4v4H11v-4z"/><path class="line" d="M15 43h26"/><path d="M12 48h32" stroke="'+(dark?'#131315':'#d4cfc3')+'" stroke-width="2"/></svg>'
 }
+
+const pcIconKeys=["puzzle","book-open","house","play","chart-no-axes-combined","history","flask-conical","network","sliders-horizontal","rapid","bullet","blitz","loss","draw","win","flame","user-plus","flag","handshake","ellipsis","lightbulb","brilliant","great","good","book","best","inaccuracy","mistake","blunder","miss","mate","capture","online","robot","local","friends","evo-start","evo-apex","evo-lower1","evo-lower2","evo-lower3","evo-alpha","evo-recovery","evo-cross","evo-solve","evo-fork","evo-pin","evo-tactic","evo-next","ui-go","ui-flip","ui-file","ui-player","skill-human"]
+const pcIconAliases={"home":"house","playmenu":"play","puzzles":"puzzle","learn":"book-open","analysis":"chart-no-axes-combined","archive":"history","core":"network","lab":"flask-conical","settings":"sliders-horizontal","online":"online","friends":"friends","bot":"robot","local":"local","position":"puzzle","people":"friends","clock":"rapid","flip":"ui-flip","file":"ui-file","gear":"sliders-horizontal","arrow":"ui-go","plus":"user-plus","check":"good","board":"local","user":"ui-player"}
+function pcIcon(key){const k=pcIconAliases[key]||key;return pcIconKeys.includes(k)?'<img class="pc-icon" src="assets/illustrated/'+k+'.webp" alt="" aria-hidden="true">':''}
+
+const icon=pcIcon

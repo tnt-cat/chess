@@ -94,30 +94,48 @@ const Screens=(()=>{
   try{for(let i=P.step;i<P.puzzle.moves.length;i++)P.last=play(P.chess,P.puzzle.moves[i])}catch{}
   P.state='done';P.message=text+(wrong?' Ваш ход: '+wrong+'.':'');draw()
  }
+ const themeIcon=code=>/^mate|Mate$/.test(code)?'mate':({fork:'evo-fork',pin:'evo-pin',skewer:'evo-pin',promotion:'evo-next',deflection:'evo-cross',sacrifice:'capture',endgame:'evo-solve',opening:'evo-start'})[code]||'evo-tactic'
  function themeCards(){
   if(!P.puzzle||!P.themes)return ''
   const known=P.puzzle.themes.map(c=>P.themes.find(t=>t.code===c)).filter(Boolean)
-  return known.length?'<div class="theme-cards">'+known.map(t=>'<div class="theme-card"><b>'+esc(t.name)+'</b><p>'+esc(t.explanation)+'</p></div>').join('')+'</div>':''
+  return known.length?'<div class="theme-cards">'+known.map(t=>'<div class="theme-card"><div class="theme-heading">'+pcIcon(themeIcon(t.code))+'<b>'+esc(t.name)+'</b></div><p>'+esc(t.explanation)+'</p></div>').join('')+'</div>':''
  }
  function puzzlesHtml(){
   const progress=Data.puzzleProgress(),pz=P.puzzle
   const themes=(P.themes||[]).map(t=>'<option value="'+esc(t.code)+'" '+(P.theme===t.code?'selected':'')+'>'+esc(t.name)+(P.set?.themes?.[t.code]?' ('+P.set.themes[t.code]+')':'')+'</option>').join('')
   const rating=P.result?P.result.rating:null
+  const delta=rating?rating.after-rating.before:0
+  const resultClass=P.state==='done'?(delta>0?' solved':' failed'):''
+  const tone=delta>0?'positive':delta<0?'negative':'neutral'
   return '<div class="screen puzzles"><div class="screen-head"><h1>Задачи</h1>'+demoMark(pz?.demo)+
    '<div class="stats"><span>Рейтинг задач <b>'+progress.rating+'</b></span><span>Решено '+progress.solved+'</span><span>Не решено '+progress.failed+'</span></div></div>'+
    '<div class="puzzle-layout"><div class="puzzle-board">'+(P.chess?boardHtml(P.chess,{flipped:pz.color==='b',selected:P.selected,last:P.last,hints:true}):'<div class="miniboard empty"></div>')+'</div>'+
-   '<div class="puzzle-side card">'+
+   '<div class="puzzle-side card"><h2>'+pcIcon('evo-solve')+'Решение</h2>'+
    '<label>Тема <select id="pzTheme"><option value="">Любая</option>'+themes+'</select></label>'+
    (pz?'<p class="puzzle-info">Задача '+esc(pz.id)+' · рейтинг '+pz.rating+' · ходов: '+pz.total+(pz.url?' · <a href="'+esc(pz.url)+'" target="_blank" rel="noopener noreferrer">на Lichess</a>':'')+'</p>':'')+
-   '<p class="puzzle-message" role="status">'+esc(P.message)+'</p>'+
+   '<p class="puzzle-message'+resultClass+'" role="status">'+esc(P.message)+'</p>'+
    (P.promo?'<div class="row">'+['q','r','b','n'].map(k=>b('promote-'+k,ctx.piece(k,pz.color),'option','aria-label="'+PIECE_NAMES[k]+'"')).join('')+'</div>':'')+
-   (rating?'<p class="puzzle-rating">Рейтинг: '+rating.before+' → <b>'+rating.after+'</b></p>':'')+
+   (rating?'<div class="puzzle-rating '+tone+'"><span>Рейтинг задач</span><b>'+rating.after+'</b><span>'+(delta>0?'+':'')+delta+'</span></div>':'')+
    (P.state==='done'?themeCards():'')+
-   '<div class="row">'+(P.state==='move'?b('hint','Подсказка')+b('giveup','Показать решение'):'')+b('next',P.state==='done'?'Следующая задача':'Другая задача','primary')+'</div>'+
+   '<div class="puzzle-actions">'+(P.state==='move'?b('hint',pcIcon('lightbulb')+'Подсказка','option')+b('giveup',pcIcon('evo-solve')+'Показать решение','option'):'')+b('next',pcIcon('evo-next')+(P.state==='done'?'Следующая задача':'Другая задача'),'primary')+'</div>'+
    (P.set&&!P.set.demo?'<p class="source">Задачи: база Lichess, лицензия '+esc(P.set.license)+'. В наборе '+P.set.count+'.</p>':'')+
    '</div></div></div>'
  }
- function draw(){if(current==='puzzles'&&root)root.innerHTML=puzzlesHtml()}
+ let lastAnimated=null
+ function draw(){
+  if(current!=='puzzles'||!root)return
+  root.innerHTML=puzzlesHtml()
+  const last=P.last
+  if(!last||lastAnimated===last)return
+  lastAnimated=last
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches||document.body.classList.contains('noMotion'))return
+  const from=root.querySelector('[data-sq="'+last.from+'"]')
+  const to=root.querySelector('[data-sq="'+last.to+'"]')
+  const figure=to?.querySelector('svg')
+  if(!from||!figure)return
+  const dx=from.offsetLeft-to.offsetLeft,dy=from.offsetTop-to.offsetTop
+  figure.animate([{transform:'translate('+dx+'px,'+dy+'px)'},{transform:'translate(0,0)'}],{duration:170,easing:'ease-out'})
+ }
 
  // ---------- Обучение ----------
  const L={themes:null,set:null}
@@ -133,9 +151,10 @@ const Screens=(()=>{
   if(current!=='learn'||!root)return
   const stats=Data.puzzleThemes().themes
   const weak=Object.entries(stats).filter(([c,s])=>s.failed>=2&&s.failed>s.solved&&L.themes.some(t=>t.code===c)).sort((a,b)=>b[1].failed-a[1].failed).slice(0,5)
-  const card=t=>{const s=stats[t.code],n=L.set?.themes?.[t.code]||0
-   return '<div class="theme-card"><b>'+esc(t.name)+'</b><small>'+esc(t.short)+'</small><p>'+esc(t.explanation)+'</p>'+
-    (s?'<small>Ваши задачи: решено '+s.solved+', не решено '+s.failed+'</small>':'')+(n?b('solve-'+t.code,'Решать задачи ('+n+')','option'):'')+'</div>'}
+  const card=t=>{const s=stats[t.code],n=L.set?.themes?.[t.code]||0,total=(s?.solved||0)+(s?.failed||0)
+   return '<div class="theme-card"><div class="theme-heading"><span>'+pcIcon(themeIcon(t.code))+'</span><div><b>'+esc(t.name)+'</b><small>'+esc(t.short)+'</small></div></div><p>'+esc(t.explanation)+'</p>'+
+    (total?'<div class="theme-progress"><small>Решено '+s.solved+' из '+total+'</small><progress value="'+s.solved+'" max="'+total+'" aria-label="Решённые задачи этой темы"></progress></div>':'<small>Пока нет попыток</small>')+
+    (n?b('solve-'+t.code,pcIcon('evo-solve')+'Решать задачи · '+n,'option'):'')+'</div>'}
   root.innerHTML='<div class="screen learn"><div class="screen-head"><h1>Обучение</h1></div>'+
    (weak.length?'<h2>Над чем поработать</h2><p>Темы, где у вас больше нерешённых задач:</p><div class="theme-cards">'+weak.map(([c])=>card(L.themes.find(t=>t.code===c))).join('')+'</div>':'')+
    '<h2>Темы тактики</h2><div class="theme-cards">'+L.themes.map(card).join('')+'</div></div>'

@@ -9,6 +9,8 @@
  const ROLE_NAMES={original:'оригинал',specialist:'специалист',recovered:'восстановленный',mutant:'мутант',descendant:'потомок'}
  const KIND_NAMES={genesis:'основа',descendant:'потомок',mutant:'мутант',recovered:'восстановленный',sandbox:'Sandbox'}
  const STAGES={tournament:'главный турнир',arenas:'арены навыков',recovery:'Recovery',done:'готово'}
+ // «nodes:5000» from the lab → «5000 узлов».
+ const limitText=l=>String(l??'').replace(/^nodes:(\d+)$/,'$1 узлов')
  const REASONS={checkmate:'мат',stalemate:'пат',threefold:'троекратное повторение','fifty-moves':'правило 50 ходов','insufficient-material':'мало материала','ply-limit':'лимит ходов'}
  const GENES=[
   ['materialMg','Материал, миттельшпиль',['пешка','конь','слон','ладья','ферзь']],
@@ -287,15 +289,13 @@
     bar('Матчи главного турнира (примерно)',p.matches.done,Math.max(p.matches.estimate,p.matches.done))+bar('Испытания арен',p.arenas.done,p.arenas.total)+bar('Recovery',p.recovery.done,p.recovery.total)+
     '<small>Сыграно партий: '+p.games+' · потоков: '+o.threads+'</small><div class="row">'+b('pause','Пауза')+'</div></div>'
   }
-  if(last&&last.status!=='finished')return '<div class="lab-card"><h3>'+esc(last.id)+' на паузе · '+esc(STAGES[last.stage]||last.stage)+'</h3><p>Незаконченные матчи будут сыграны заново, законченные сохранены.</p>'+b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':'')+'</div>'
+  if(last&&last.status!=='finished')return '<div class="lab-card"><h3>'+esc(last.id)+' на паузе · '+esc(STAGES[last.stage]||last.stage)+'</h3>'+b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':'')+'</div>'
   const d=o.defaults
   return '<div class="lab-card"><h3>'+(last?'Следующее поколение: G'+(o.generations.length+1):'Первое поколение: G1')+'</h3>'+
-   '<p>'+(last?'Состав соберётся из итогов '+esc(last.id)+': оригиналы лучших, специалисты, восстановленные, мутанты и потомки.':'16 ботов — мутации общей основы GENESIS-000, без заданных специализаций.')+'</p>'+
    '<label>Ботов <input id="labSize" type="number" min="4" max="64" value="'+d.size+'"></label> '+
-   '<label>Узлов на ход <input id="labNodes" type="number" min="500" max="100000" step="500" value="'+d.nodes+'"></label> '+
+   '<label>Узлов <input id="labNodes" type="number" min="500" max="100000" step="500" value="'+d.nodes+'"></label> '+
    '<label>Партий в матче <select id="labPairs">'+[2,4,6].map(n=>'<option'+(n===2*(d.matchPairs||2)?' selected':'')+'>'+n+'</option>').join('')+'</select></label> '+
    '<label><input id="labLb3" type="checkbox"> Нижняя 3 (четвёртая жизнь)</label>'+
-   '<p><small>Режим Lite. Задач для арен: '+o.puzzles+'. Всё считается '+(Backend.current()==='local'?'в этом браузере, на этом устройстве':'на сервере')+'; время зависит от устройства. Больше партий в матче — честнее результат, но дольше.</small></p>'+
    b('start','Запустить поколение','primary',C.busy?'disabled':'')+'</div>'
  }
  function bracketHtml(t,g,live=false){
@@ -383,7 +383,7 @@
    '<section class="lab-card generation-card generation-feature"><div class="generation-header"><span class="generation-mark">'+pcIcon('evo-start')+'</span><div><h2>'+esc(C.gen)+'</h2>'+
    '<small>'+esc([st(gen?.status),STAGES[g?.summary?.stage]].filter(Boolean).join(' · '))+'</small></div></div>'
   if(g?.settings)html+='<dl class="bot-metrics">'+labMetric('friends','Боты',g.settings.size)+labMetric('local','Партий в матче',2*(g.settings.matchPairs||1))+
-   labMetric('rapid','Узлов на ход',g.settings.nodes)+labMetric('history','Старт',esc(genDate(gen?.startedAt)))+'</dl>'
+   labMetric('rapid','Узлов',g.settings.nodes)+labMetric('history','Старт',esc(genDate(gen?.startedAt)))+'</dl>'
   html+='</section>'
   if(g&&g.titles.length)html+='<div class="lab-card generation-honors"><h3>'+pcIcon('win')+'Титулы '+esc(C.gen)+'</h3>'+g.titles.map(a=>chip(a)+' '+esc(nameOf(a.bot))).join('<br>')+'<p><small>'+g.titleNotes.map(esc).join('<br>')+'</small></p></div>'
   return html+bracketHtml(t,g)
@@ -396,7 +396,7 @@
    '<article class="lab-card generation-card"><div class="generation-header"><span class="generation-mark">'+pcIcon(g.champion?'evo-alpha':'evo-start')+'</span><div><h2>'+esc(g.id)+'</h2>'+
    '<small>'+esc([st(g.status),g.status!=='finished'?STAGES[g.stage]||g.stage:''].filter(Boolean).join(' · '))+'</small></div></div>'+
    '<dl class="bot-metrics">'+labMetric('friends','Боты',g.size)+labMetric('evo-alpha','Альфа',g.champion?esc(nameOf(g.champion)):'—')+
-   labMetric('rapid','Лимит',esc(g.limit||'—'))+labMetric('history','Старт',esc(genDate(g.startedAt)))+
+   labMetric('rapid','Лимит',esc(limitText(g.limit)||'—'))+labMetric('history','Старт',esc(genDate(g.startedAt)))+
    (g.finishedAt?labMetric('win','Финиш',esc(genDate(g.finishedAt))):'')+'</dl>'+b('gen-'+g.id,'Открыть '+esc(g.id),'option')+'</article>').join('')+'</div>'
  }
  function botIdentity(x,alpha=false){
@@ -450,7 +450,7 @@
   const elo=x.elo?.interval
   const context='<div class="bot-context"><div>'+pcIcon('evo-recovery')+'<span>Родитель</span> '+link(x.parent)+'</div>'+
    (x.teachers?.length?'<div>'+pcIcon('book-open')+'<span>Учителя</span> '+x.teachers.map(link).join(' ')+'</div>':'')+
-   (elo?'<div>'+pcIcon('analysis')+'<span>Интервал Elo</span><strong>'+num(elo[0])+'–'+num(elo[1])+'</strong>'+esc(x.elo.limit||'')+'</div>':'')+'</div>'
+   (elo?'<div>'+pcIcon('analysis')+'<span>Интервал Elo</span><strong>'+num(elo[0])+'–'+num(elo[1])+'</strong>'+esc(limitText(x.elo.limit))+'</div>':'')+'</div>'
   const actions=x.playable&&!x.demo?b('playbot','Сыграть с этим ботом','primary'):''
   return b('back','‹ Все боты')+'<article class="lab-card bot-detail"><div class="bot-detail-top"><div class="bot-ident bot-feature">'+botIdentity(x)+'</div>'+
    botBadges(x)+actions+'</div>'+demoMark(x.demo)+botMetrics(x)+context+
@@ -471,9 +471,8 @@
  }
  function skillsHtml(){
   const g=C.generation
-  if(!g)return C.overview.demo?'<p>Демо: навыки ботов — на вкладке «Боты».</p>':'<p>Нет данных поколения.</p>'
-  return '<p>Арены '+esc(g.arenasVersion)+': позиции задач Lichess, одинаковые для всех ботов, лимит '+esc(g.summary.limit)+'. Соперник в партиях — GENESIS-000.</p>'+
-   '<div class="skill-arenas">'+g.arenas.map(a=>{
+  if(!g)return C.overview.demo?'<p>Демо-данные.</p>':'<p>Нет данных поколения.</p>'
+  return '<div class="skill-arenas">'+g.arenas.filter(a=>a.available).map(a=>{
     const rows=g.participants.map(p=>({p,s:(p.skills||[]).find(s=>s.code===a.code)})).filter(r=>r.s).sort((x,y)=>y.s.score-x.s.score||y.s.interval[0]-x.s.interval[0])
     return '<article class="lab-card skill-arena"><div class="skill-header"><span class="skill-mark">'+skillArt(a.code)+'</span><div><h3>'+
      esc(SKILL_NAMES[a.code]||a.code)+'</h3><small>'+(a.mode==='tasks'?'Задачи':'Партии')+(a.available?' · '+a.n+' позиций':'')+'</small></div></div>'+
@@ -677,7 +676,7 @@
   html+=botSection('local','Личные встречи',hh.games.length?'<div class="match-result"><span>'+esc(c.a.label)+'</span><strong>'+num(hh.points[0],1)+' : '+num(hh.points[1],1)+'</strong><span>'+esc(c.b.label)+'</span></div><div class="row">'+
    hh.games.map((g,i)=>b('game-'+g.id,'Партия '+(i+1)+' · '+esc(g.result),'option')).join('')+'</div>':'<p>Личных встреч пока нет.</p>')
   html+=botSection('lab','Сыграть матч в Sandbox','<div class="match-form"><label>Партий<select id="cmpGames"><option>4</option><option selected>10</option><option>20</option></select></label>'+
-   '<label>Узлов на ход<input id="cmpNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('cmpmatch','Запустить матч','primary')+'</div>')
+   '<label>Узлов<input id="cmpNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('cmpmatch','Запустить матч','primary')+'</div>')
   return html
  }
 
@@ -697,14 +696,14 @@
   const form=alphas.length<2?'<p class="league-ready">Для старта нужны две Альфы <b>'+alphas.length+' / 2</b></p>':
    '<div class="match-form"><label>Претендент<select id="lgBot">'+alphas.map(a=>'<option value="'+esc(a.bot)+'">'+esc(a.label)+'</option>').join('')+'</select></label>'+
    '<label>Партий на соперника<select id="lgGames"><option>4</option><option>10</option><option selected>20</option></select></label>'+
-   '<label>Узлов на ход<input id="lgNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('league','Запустить лигу','primary')+'</div>'
+   '<label>Узлов<input id="lgNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('league','Запустить лигу','primary')+'</div>'
   let html='<section class="league-stage"><div class="league-body"><div class="league-heading">'+titleArt('absolute-alpha')+
    '<h2>Alpha League</h2></div>'+field+form+'</div></section>'
   const jobs=C.jobs||[]
   html+='<section class="league-history"><h2>Проведённые лиги</h2>'+(jobs.length?jobs.map(j=>{
    const total=Math.max(1,j.progress?.total||0),done=j.progress?.done||0
    return '<article class="lab-card league-report"><div class="league-report-head"><strong>'+esc(nameOf(j.bots[0]))+'</strong><span>'+esc(j.id)+' · '+esc(st(j.status))+'</span></div>'+
-    '<div class="timeline-counts"><span>Партий на соперника <b>'+esc(j.gamesPerPair)+'</b></span><span>Узлов на ход <b>'+esc(j.nodes)+'</b></span></div>'+
+    '<div class="timeline-counts"><span>Партий на соперника <b>'+esc(j.gamesPerPair)+'</b></span><span>Узлов <b>'+esc(j.nodes)+'</b></span></div>'+
     (j.status==='running'?'<progress value="'+done+'" max="'+total+'" aria-label="Ход лиги"></progress>':'')+
     '<div class="league-pairs">'+j.pairs.map(p=>'<div>'+botLink(p.b,nameOf(p.b))+'<strong>'+num(p.points[0],1)+' : '+num(p.points[1],1)+'</strong></div>').join('')+'</div></article>'
   }).join(''):'<p>Лиг пока нет.</p>')+'</section>'
@@ -723,7 +722,7 @@
   html+=powerHtml()
   if(o.running||(last&&last.status!=='finished'))return html
   html+='<div class="lab-card"><h3>Следующее поколение</h3><div class="genes">'+
-   field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+field('ecNodes','Узлов на ход',500,100000,d.nodes,500)+
+   field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+field('ecNodes','Узлов',500,100000,d.nodes,500)+
    '<label>Жизней <select id="ecLives"><option'+(d.lives===3?' selected':'')+'>3</option><option'+(d.lives===4?' selected':'')+'>4</option></select></label>'+
    '<label>Партий в матче <select id="ecGames">'+[2,4,6,8,10].map(n=>'<option'+(n===2*d.matchPairs?' selected':'')+'>'+n+'</option>').join('')+'</select></label>'+
    field('ecTiebreak','Пар тай-брейка',0,5,d.tiebreakPairs)+field('ecPlies','Лимит партии, полуходов',60,600,d.maxPlies,10)+
@@ -872,7 +871,7 @@
  function jobsHtml(){
   const nameOfBot=id=>{const x=S.bots.find(x=>x.id===id);return x?.label||x?.name||id}
   if(!S.data.jobs.length)return '<p>Заданий ещё не было.</p>'
-  return S.data.jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+({match:'матч',tournament:'турнир',league:'Alpha League'}[j.kind]||j.kind)+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий на пару · '+j.nodes+' узлов на ход · обучение: '+(j.trainingAllowed?'разрешено для проверки':'выключено')+'</small>'+
+  return S.data.jobs.map(j=>'<div class="lab-card"><h3>'+esc(j.id)+' · '+({match:'матч',tournament:'турнир',league:'Alpha League'}[j.kind]||j.kind)+' · '+esc(st(j.status))+'</h3><small>'+j.gamesPerPair+' партий на пару · '+j.nodes+' узлов · обучение: '+(j.trainingAllowed?'разрешено для проверки':'выключено')+'</small>'+
    (j.status==='running'?'<div class="progress"><span style="width:'+Math.round(100*j.progress.done/Math.max(1,j.progress.total))+'%"></span></div>':'')+
    '<table class="lab-table"><tr><th>Бот</th><th class="num">Очки</th><th class="num">Партий</th></tr>'+j.table.map(r=>'<tr><td>'+esc(r.name)+'</td><td class="num">'+num(r.points,1)+'</td><td class="num">'+r.games+'</td></tr>').join('')+'</table>'+
    j.pairs.map(p=>'<div class="row"><small>'+esc(nameOfBot(p.a))+' '+num(p.points[0],1)+' : '+num(p.points[1],1)+' '+esc(nameOfBot(p.b))+'</small>'+p.games.map((g,i)=>b('game-'+g,String(i+1))).join('')+'</div>').join('')+'</div>').join('')
@@ -887,9 +886,9 @@
    (S.error?'<p class="error" role="alert">'+esc(S.error)+'</p>':'')+(S.message?'<p role="status">'+esc(S.message)+'</p>':'')+replayHtml()+
    '<div class="lab-grid">'+
    '<div class="lab-card"><h3>'+pcIcon('evo-cross')+'Бот против бота</h3><label>Белые сначала <select id="sbA">'+options(mine[0]?.id||S.bots.find(x=>x.kind!=='genesis')?.id)+'</select></label><label>Соперник <select id="sbB">'+options('genesis-000')+'</select></label>'+
-    '<label>Партий <input id="sbGames" type="number" min="2" max="20" step="2" value="4"></label><label>Узлов на ход <input id="sbNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('match','Запустить матч','primary')+'</div>'+
+    '<label>Партий <input id="sbGames" type="number" min="2" max="20" step="2" value="4"></label><label>Узлов <input id="sbNodes" type="number" min="500" max="50000" step="500" value="5000"></label>'+b('match','Запустить матч','primary')+'</div>'+
    '<div class="lab-card"><h3>'+pcIcon('evo-alpha')+'Турнир (каждый с каждым)</h3><p><small>2–8 ботов</small></p><div class="pick">'+S.bots.slice(0,60).map(x=>'<label><input type="checkbox" class="sb-pick" value="'+esc(x.id)+'"> '+esc(x.label||x.name)+'</label>').join('<br>')+'</div>'+
-    '<label>Партий на пару <select id="sbTourGames"><option>2</option><option>4</option></select></label><label>Узлов на ход <input id="sbTourNodes" type="number" min="500" max="50000" step="500" value="3000"></label>'+b('tour','Запустить турнир','primary')+'</div>'+
+    '<label>Партий на пару <select id="sbTourGames"><option>2</option><option>4</option></select></label><label>Узлов <input id="sbTourNodes" type="number" min="500" max="50000" step="500" value="3000"></label>'+b('tour','Запустить турнир','primary')+'</div>'+
    '<div class="lab-card"><h3>'+pcIcon('flask-conical')+'Bot Laboratory</h3><p>Новый экспериментальный бот: копия любого бота с вашими генами.</p><label>Основа <select id="sbParent">'+options('genesis-000')+'</select></label>'+b('edit','Настроить гены')+
     '<h3>'+pcIcon('play')+'Сыграть самому</h3><label>Соперник <select id="sbPlay">'+options(mine[0]?.id||'genesis-000')+'</select></label>'+b('play','Играть','primary')+'</div>'+
    '</div>'+(S.editor?editorHtml():'')+

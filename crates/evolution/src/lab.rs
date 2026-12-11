@@ -1553,7 +1553,8 @@ impl Lab {
             "progress": progress,
             "defaults": Settings::default(),
             "puzzles": self.puzzles.len(),
-            "threads": self.threads,
+            // In the browser: the helper workers (one per chosen thread), 1 without them.
+            "threads": if self.inline { self.remote().helpers.max(1) } else { self.threads },
             "generations": s.generations.iter().map(generation_summary).collect::<Vec<_>>(),
             "sandbox": { "running": self.sandbox_running.load(Ordering::SeqCst), "trainingAllowed": s.sandbox.training_allowed,
                          "queued": s.sandbox.jobs.iter().filter(|j| j.status == "queued").count() },

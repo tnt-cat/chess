@@ -30,7 +30,7 @@ const local=!!process.env.CHESS_STATIC
   const click=a=>page.locator('[data-a="'+a+'"]:visible').first().click(),sq=s=>page.locator('[data-s="'+s+'"]')
 
   await page.goto(base+'/')
-  await page.waitForSelector('[data-a="choose-local"]')
+  await page.waitForSelector('nav [data-a="playmenu"]')
   assert.equal(await page.evaluate(()=>Backend.mode()),local?'local':'server')
   await page.screenshot({path:path.join(shots,'chess-home.png'),fullPage:true})
 
@@ -54,17 +54,17 @@ const local=!!process.env.CHESS_STATIC
    await page.waitForFunction(()=>['move','done'].includes(Screens._puzzle().state))
   }
   assert.equal(await page.textContent('.puzzle-message'),'Решено!')
-  assert.match(await page.textContent('.puzzle-rating'),/800 → 816/)
+  assert.match(await page.textContent('.puzzle-rating'),/816\+16$/)
   await page.screenshot({path:path.join(shots,'chess-puzzle.png')})
   await page.click('[data-x="next"]')
   await page.waitForFunction(()=>Screens._puzzle().state==='move')
   await page.click('[data-x="giveup"]')
-  assert.match(await page.textContent('.puzzle-rating'),/816 → 800/)
+  assert.match(await page.textContent('.puzzle-rating'),/800-16$/)
   await page.click('nav [data-a="learn"]')
   await page.click('[data-x="solve-fork"]')
   await page.waitForFunction(()=>Screens._puzzle().state==='move'&&Screens._puzzle().puzzle.themes.includes('fork'))
   await page.click('nav [data-a="home"]')
-  await page.waitForSelector('[data-a="choose-local"]')
+  await page.waitForSelector('nav [data-a="playmenu"]')
 
   // Evolution Core: a tiny generation (4 bots, 500 nodes) runs to the end on the server
   // (static site: in this browser, saved in IndexedDB).
@@ -74,18 +74,18 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="start"]')
   await until(async()=>{const l=await Data.lab();return !l.demo&&!l.running&&l.generations.at(-1)?.status==='finished'},180000)
   await page.click('[data-x="refresh"]')
-  // Live shows only the latest result; the bracket is on «Поколения»: first round «Старт», bots as «G1-n · NAME».
-  await page.click('.core .lab-card [data-x^="gen-G"]')
-  await page.waitForSelector('.core .match')
+  // Live: the bracket of the latest generation (first round «Старт», bots as «G1-n · NAME»); full results on «Поколения».
   const bracket=await page.innerText('.core')
-  assert.match(bracket,/Старт/);assert.match(bracket,/Финал за Альфу|Нижняя 1/);assert.match(bracket,/G\d+-\d+ · /)
+  assert.match(bracket,/Старт/);assert.match(bracket,/Финал за Альфу/);assert.match(bracket,/G\d+-\d+ · /)
+  await page.locator('.core [data-x^="gen-G"]:visible').first().click()
+  await page.waitForSelector('text=Титулы G1')
   // History tabs: Hall of Fame, family tree, Time Machine (compare two bots), Alpha League, Evolution Control.
   await page.click('[data-x="tab-hall"]')
   await page.waitForSelector('text=Альфы поколений')
   assert.doesNotMatch(await page.innerText('.core'),/протокол|бриф/,'no explanations on screens')
   await page.click('[data-x="tab-tree"]')
-  await page.waitForSelector('.core .tree li')
-  assert.match(await page.innerText('.core .tree'),/GENESIS-000/)
+  await page.waitForSelector('.core .family-card')
+  assert.match(await page.innerText('.core'),/GENESIS-000/)
   await page.click('[data-x="tab-time"]')
   await page.waitForSelector('#cmpA')
   await page.click('[data-x="compare"]')
@@ -96,13 +96,14 @@ const local=!!process.env.CHESS_STATIC
   await page.waitForSelector('#ecCount')
   if(local){
    // This device: the generation above was played by helper workers (2+ threads), counted in the statistics.
-   await page.waitForSelector('text=Мощность этого устройства')
+   await page.waitForSelector('text=Мощность устройства')
    const p=await page.evaluate(()=>Data.power())
    assert(p.threads>=2&&p.helpers===p.threads,JSON.stringify(p))
+   assert.equal((await page.evaluate(()=>Data.lab())).threads,p.threads,'Live shows the helpers, not 1')
    const d=Object.values(p.stats.days)[0]
    assert(d.game>0&&d.match>0&&d.arena>0&&d.ms>=0,JSON.stringify(d))
    await page.selectOption('#pwThreads','1');await page.click('[data-x="power"]')
-   await page.waitForSelector('text=Сохранено')
+   await page.waitForSelector('text=Настройки устройства сохранены')
    assert.equal((await page.evaluate(()=>Data.power())).helpers,0)
    await page.check('#pwWake')
    assert.equal(await page.evaluate(()=>localStorage.getItem('chess.wake')),'1')
@@ -119,22 +120,19 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="match"]')
   await until(async()=>{const s=await Data.sandbox();return s.jobs[0]?.status==='finished'},120000)
   await page.click('nav [data-a="home"]')
-  await page.waitForSelector('[data-a="choose-local"]')
+  await page.waitForSelector('nav [data-a="playmenu"]')
 
   // Local game: drag and click moves, reload keeps the game, fool's mate ends it.
-  await click('choose-local');await click('start')
+  await click('playmenu');await click('choose-local');await click('start')
   await sq('f2').dragTo(sq('f3'))
   await sq('e7').click();await sq('e5').click()
   await page.reload()
   await click('resume')
   await sq('g2').click();await sq('g4').click();await sq('d8').click();await sq('h4').click()
-  assert.match(await page.innerText('#celebration'),/Мат!/)
-  assert.match(await page.innerText('#celebration'),/Чёрные победили/)
-  await click('dismiss')
-  assert.match(await page.innerText('#panel'),/Мат!/)
+  assert.match(await page.innerText('#panel .status'),/Мат · Чёрные победили/)
 
   // History navigation and FEN export.
-  await page.locator('.track [data-a="go-2"]').click();await click('io');await click('fen')
+  await page.locator('.track [data-a="go-2"]').click();await click('playmenu');await click('io');await click('fen')
   assert.equal(await page.inputValue('textarea'),'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2')
   await click('pgn')
   assert.match(await page.inputValue('textarea'),/1\. f3 e5 2\. g4 Qh4# 0-1/)
@@ -145,19 +143,19 @@ const local=!!process.env.CHESS_STATIC
   assert.match(await page.innerText('#panel'),/материал/)
 
   // Game against the bot as Black: the bot (White) moves first.
-  await click('new');await click('mode-bot');await click('level-1');await click('side-b');await click('start')
+  await click('playmenu');await click('choose-bot');await click('level-1');await click('side-b');await click('start')
   await page.waitForSelector('.track [data-a="go-1"]')
   const first=await page.innerText('.track [data-a="go-1"]')
   assert.match(first,/^1\. \S+/,first)
   assert.match(await page.innerText('main'),/Новичок/)
 
   // Adaptive level: losing (resigning) at "Любитель" lowers the next game to "Новичок".
-  await click('new');await click('mode-bot');await click('level-2');await click('side-w');await click('start')
-  await click('resign')
-  await page.waitForFunction(()=>/Новичок/.test(document.querySelector('#celebration').innerText))
+  await click('playmenu');await click('choose-bot');await click('level-2');await click('side-w');await click('start')
+  await click('pcEnd');await click('resign')
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('vix.prefs')||'{}').level===1)
 
   // Review an imported game with Stockfish on the server (static site: our engine in the browser).
-  await click('home');await click('io')
+  await click('home');await click('playmenu');await click('io')
   await page.fill('textarea','1. f3 e5 2. g4 Qh4# 0-1')
   await click('import');await click('review');await click('analyse')
   await page.waitForFunction(()=>document.querySelectorAll('.plot button').length===5||document.querySelector('#analysis .error'),null,{timeout:60000})
@@ -172,7 +170,7 @@ const local=!!process.env.CHESS_STATIC
   // Static site: the lab survives a reload (IndexedDB) and a lab bot plays from the browser.
   if(local){
    await page.reload()
-   await page.waitForSelector('[data-a="choose-local"]')
+   await page.waitForSelector('nav [data-a="playmenu"]')
    const kept=await page.evaluate(async()=>{const l=await Data.lab();return [l.demo,l.generations.length,l.generations[0].status]})
    assert.deepEqual(kept,[false,1,'finished'])
    const reply=await page.evaluate(async()=>{const r=await Backend.request('/api/move',{method:'POST',body:JSON.stringify({moves:['e2e4'],bot:'genesis-000'})});return [r.status,(await r.json()).move?.length]})

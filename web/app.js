@@ -16,17 +16,17 @@ for(const g of [game,...archive])if(g&&g.mode==='bot'&&!g.scale){g.level=Math.mi
 let level=Math.min(5,Math.max(1,prefs.level||2))
 $('#brand').innerHTML=piece('n','w')+'<span>Chess</span>'
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(prefs.sound)Effects.unlock()},{passive:true})
-document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',icon(b.dataset.a)))
+document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',pcIcon(b.dataset.a)))
 $('aside').insertAdjacentHTML('beforeend','<p id="warning" role="status"></p>')
 $('#panel').insertAdjacentHTML('afterend','<section id="analysis"></section>')
-$('#tools').innerHTML=btn('flip',icon('flip')+'Развернуть')+btn('io',icon('file')+'PGN / FEN')+btn('settings',icon('gear')+'Настройки')
-function modal(title,body){$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
+
+function modal(title,body){dialog.classList.remove('profile-dialog','settings-dialog');$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
 function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice(0,cursor)||[])board.move(m);selected=''}
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
  const bot=isBot(c), label=bot?(game?.labBot?escapeText(game.labBot.name):'Chess Engine'):(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
- return avatar(bot)+'<div><strong>'+label+'</strong><small>'+ (bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
+ return avatar(bot)+'<div><strong>'+label+(!bot&&game?.mode==='bot'?ProfileView.flag(me.country):'')+'</strong><small>'+ (bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
  const last=board.history({verbose:true}).at(-1), legal=selected&&prefs.hints?board.moves({square:selected,verbose:true}):[]
@@ -39,9 +39,9 @@ function draw(){
  $('#board').innerHTML=html
 }
 function setup(){
- const choices=(label,values)=>'<h3>'+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
+ const choices=(label,values)=>'<h3 class="setup-mode">'+pcIcon(({Пуля:'bullet',Блиц:'blitz',Рапид:'rapid'})[label])+label+'</h3><div class="row">'+values.map(n=>opt('time-'+n,n+' мин',time===n)).join('')+'</div>'
  return '<h2>Новая партия</h2><div class="row">'+opt('mode-bot',icon('bot')+'С ботом',mode==='bot')+opt('mode-local',icon('people')+'Вдвоём',mode==='local')+'</div>'+
- (mode==='bot'&&labBot?'<div class="info">'+avatar(true)+'<div><b>'+escapeText(labBot.name)+'</b><small>Бот лаборатории (Evolution Core / Sandbox)</small></div></div>'+btn('unbot','Выбрать обычный уровень','option'):mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · наш движок</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
+ (mode==='bot'&&labBot?'<div class="info">'+avatar(true)+'<div><b>'+escapeText(labBot.name)+'</b><small>Бот лаборатории (Evolution Core / Sandbox)</small></div></div>'+btn('unbot','Выбрать обычный уровень','option'):mode==='bot'?'<div class="info">'+avatar(true)+'<div><b>Chess Engine</b><small>Rust · наш движок</small></div></div><h3>Уровень бота</h3>'+[[0,2],[2,5]].map(([a,b])=>'<div class="row">'+levels.slice(a,b).map((t,i)=>opt('level-'+(a+i+1),t,level===a+i+1)).join('')+'</div>').join('')+'<div class="row">'+opt('adaptive','Подстраиваться под мои результаты <span class="setting-switch" aria-hidden="true"></span>',!!prefs.adaptive,'После победы уровень растёт, после поражения — снижается')+'</div>':'<p>Играйте по очереди на одном устройстве.</p>')+
  '<p>У каждого игрока свой запас времени. Секунды после хода не добавляются.</p>'+
  choices('Пуля',[1,2])+choices('Блиц',[3,5])+choices('Рапид',[10,15,30])+
  '<div class="row extra">'+opt('time-0','Без времени',time===0)+opt('custom','Своё время',time===-1)+'</div>'+
@@ -56,27 +56,53 @@ $('#brand').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$(
 const escapeText=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const me=read('player',{name:'Игрок',country:'',avatar:'n',created:new Date().toLocaleDateString('ru')})
 save('player',me)
-const face=()=>'<span class="face">'+piece(me.avatar,'w')+'</span>'
+const face=()=>'<span class="face">'+(ProfileView.allowedImage.test(me.avatarImage||'')?'<img alt="" src="'+me.avatarImage+'">':piece(/^[pnbrqk]$/.test(me.avatar)?me.avatar:'n','w'))+'</span>'
+const modeOfRecord=g=>{
+ const minutes=(g.initial+40*(g.inc||0))/60000
+ return !g.initial?'':minutes<3?'bullet':minutes<10?'blitz':'rapid'
+}
 function records(limit=archive.length){
- return archive.slice(0,limit).map((g,i)=>btn('record-'+i,'<span>'+icon(g.mode==='bot'?'bot':'people')+'</span><span><strong>'+escapeText(g.imported?'Импорт':g.mode==='bot'?'С ботом':'Локальная партия')+'</strong><small>'+escapeText(g.date)+' · '+escapeText(PlayerStats.duration(g))+'</small></span><b>'+escapeText(g.score)+'</b>','choice record')).join('')||'<p>Сыграй первую партию, и её можно будет открыть здесь для разбора.</p>'
+ return archive.slice(0,limit).map((g,i)=>{
+  const name=g.imported?'Импорт':g.mode==='bot'?(g.labBot?.name||'Chess Engine'):'Локальная партия'
+  const outcome=!g.imported&&g.mode==='bot'?PlayerStats.outcome(g):g.score==='1/2-1/2'?'draw':g.score==='1-0'||g.score==='0-1'?'win':''
+  const label=outcome==='draw'?'Ничья':outcome==='loss'?'Поражение':outcome==='win'?(g.mode==='bot'?'Победа':g.score==='1-0'?'Победа белых':'Победа чёрных'):''
+  return btn('record-'+i,'<span class="record-mode">'+(modeOfRecord(g)?pcIcon(modeOfRecord(g)):icon('clock'))+'</span>'+
+   '<span class="record-avatar">'+pcIcon(g.mode==='bot'?'bot':'friends')+'</span><span class="record-name"><strong>'+escapeText(name)+'</strong><small>'+escapeText(g.date)+' · '+escapeText(PlayerStats.duration(g))+'</small></span>'+
+   (outcome?'<span class="record-result '+outcome+'" role="img" aria-label="'+label+'" title="'+label+'">'+pcIcon(outcome)+'</span>':''),'choice record')
+ }).join('')||'<p>Завершённые партии появятся здесь.</p>'
+}
+function playModes(){
+ return '<div class="pc-mode-list">'+[['online','online','По сети'],['friends','friends','Играть с другом'],['choose-bot','bot','С ботом'],['choose-local','local','Локальная игра'],['io','position','Импорт / экспорт']].map(([action,symbol,title])=>btn(action,pcIcon(symbol)+'<span>'+title+'</span>','option')).join('')+'</div>'
+}
+let onlineControl='10+0'
+function onlineChoices(){
+ const timeGroups=[['bullet','Пуля',['1+0','1+1','2+1']],['blitz','Блиц',['3+0','3+2','5+0']],['rapid','Рапид',['10+0','10+5','15+10']]]
+ modal('По сети',timeGroups.map(([key,label,times])=>'<section class="pc-online"><h3>'+pcIcon(key)+label+'</h3><div class="row">'+
+  times.map(time=>opt('pcTime-'+time,time.endsWith('+0')?time.split('+')[0]+' мин':time.replace('+',' + '),onlineControl===time)).join('')+'</div></section>').join('')+
+  '<p class="pc-availability">Сетевой подбор ещё в разработке.</p>')
 }
 function menu(){
- const choice=(a,k,title,detail)=>btn(a,icon(k)+'<span><strong>'+title+'</strong><small>'+detail+'</small></span>'+icon('arrow'),'choice')
- return '<div class="welcome">'+btn('profile',face()+'<span>'+escapeText(me.name)+'<small>Личный профиль</small></span>')+btn('archive',archive.length+' '+(archive.length===1?'партия':'в истории'))+'</div>'+
- (game&&!game.result?choice('resume','clock','Продолжить партию',game.mode==='bot'?'Против Chess Engine':'На одном устройстве'):'')+
- '<div class="hero"><div><small>CHESS</small><h1>Начать партию</h1>'+btn('choose-bot','Играть с ботом '+icon('arrow'),'primary')+'</div>'+piece('n','w')+'</div>'+
- '<div class="choices">'+choice('online','online','Играть по сети','Подбор соперника · позже')+
- choice('friends','friends','Играть с другом','Приглашение · позже')+
- choice('choose-local','local','Играть локально','Вдвоём за одной доской')+
- choice('io','position','Из позиции','Открыть FEN или PGN')+'</div>'+
- '<section class="recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история '+icon('arrow'))+'</div>'+records(4)+'</section>'
+ const tiles=board.board().flat().map((p,i)=>'<span class="pc-tile'+((Math.floor(i/8)+i)%2?' dark':'')+'">'+(p?piece(p.type,p.color):'')+'</span>').join('')
+ return '<section class="pc-home"><div><h1>Шахматы</h1>'+btn('playmenu','Играть '+icon('arrow'),'primary')+
+  '<div class="pc-shortcuts">'+btn('online',pcIcon('online')+'По сети','option')+btn('choose-bot',pcIcon('bot')+'С ботом','option')+'</div></div>'+
+  '<div class="pc-board-preview" aria-hidden="true">'+tiles+'</div></section>'+
+  (game&&!game.result?btn('resume',pcIcon('history')+'Продолжить партию','pc-resume option'):'')+
+  '<div class="pc-home-columns"><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+records(4)+'</section>'+
+  '<section class="pc-friends"><h2>'+pcIcon('friends')+'Друзья</h2><p class="friend-placeholder"><span>Список пока недоступен</span>'+
+  btn('friends','Вызов','option','disabled')+'</p></section></div>'
+}
+const verdictMark=row=>{
+ const verdict=/^(Неточность|Ошибка|Зевок)/.exec(row?.verdict||'')?.[1]
+ if(!verdict)return ''
+ const iconName={Неточность:'inaccuracy',Ошибка:'mistake',Зевок:'blunder'}[verdict]
+ return '<img class="move-verdict" src="assets/marks/'+iconName+'.webp" alt="'+verdict+'" title="'+verdict+'">'
 }
 function ribbon(){
  const first=new Chess(game.start),offset=first.turn()==='b'?1:0
  const moves=game.moves.map((m,i)=>{
   const n=i+offset,number=first.moveNumber()+Math.floor(n/2)
   const prefix=n%2===0?number+'. ':i===0?number+'… ':''
-  return btn('go-'+(i+1),prefix+m,cursor===i+1?'current':'',cursor===i+1?'aria-current="step"':'')
+  return btn('go-'+(i+1),prefix+escapeText(m)+verdictMark((partial||game.report)?.rows[i+1]),cursor===i+1?'current':'',cursor===i+1?'aria-current="step"':'')
  }).join('')
  const arrow=(n,label,title,disabled)=>btn('go-'+Math.max(0,n),label,'step','aria-label="'+title+'" '+(disabled?'disabled':''))
  const end=game.moves.length
@@ -94,14 +120,13 @@ function ribbon(){
 }
 function match(){
  const reviewing=cursor!==game.moves.length,mate=board.isCheckmate()
- const status=reviewing?'Просмотр позиции':game.result?(mate?'Мат! ':'')+game.result.replace(/ · мат$/,''):
- (board.inCheck()?'Шах! ':'')+(isBot(board.turn())?(botError?'Ход бота':'Бот думает…'):'Ход '+(board.turn()==='w'?'белых':'чёрных'))
- const winner=game.score==='1-0'?'Белые победили':'Чёрные победили'
- $('#celebration').innerHTML=game.result&&showResult&&!reviewing?
- '<div class="result">'+piece('k',game.score==='1-0'?'w':'b')+'<strong>'+(mate?'Мат!':'Партия окончена')+'</strong><span>'+(mate?winner:game.result)+' · '+game.score+'</span>'+(game.levelNote?'<small>'+game.levelNote+'</small>':'')+btn('review','Разобрать партию')+btn('dismiss','Посмотреть позицию')+'</div>':''
- return '<div class="status" role="status">'+status+'</div><div class="actions">'+
- (reviewing?btn('go-'+game.moves.length,'К последнему ходу','option'):game.result?btn('result',game.score,'option'):btn('draw','Ничья','option')+btn('resign','Сдаться','option'))+
- btn('new','Новая партия','option')+btn('home','Меню','option')+'</div>'
+ const status=reviewing?'Просмотр позиции':game.result?(mate?'Мат · ':'')+game.result.replace(/ · мат$/,''):
+ (board.inCheck()?'Шах · ':'')+(isBot(board.turn())?(botError?'Ход бота':'Бот думает…'):'Ход '+(board.turn()==='w'?'белых':'чёрных'))
+ $('#celebration').innerHTML=game.result&&showResult&&!reviewing?'<div class="pc-finish" aria-hidden="true">'+
+ piece(mate?'q':'k',game.score==='0-1'?'b':'w')+piece('k',game.score==='0-1'?'w':'b')+'</div>':''
+ $('#tools').innerHTML=game.mode==='bot'&&!game.imported?btn('flip',icon('flip')+'Развернуть','option'):''
+ return '<div class="pc-match-head"><span class="status" role="status">'+escapeText(status)+'</span>'+
+  (!game.result?btn('pcEnd',pcIcon('ellipsis'),'pc-more','aria-label="Действия партии"'):'')+'</div>'
 }
 // Screens from screens.js (trainer, learning, Evolution Core, Sandbox): shown once per visit.
 const navOf={puzzles:'puzzles',learn:'learn',core:'core',sandbox:'lab'}
@@ -195,7 +220,7 @@ function move(m){
  if(screen==='play'){Effects.animate(played,prefs.speed,draggedMove);if(prefs.sound&&!game.result)Effects.sound(board.inCheck()?'check':played.captured?'capture':'move')}
 }
 let botJob=null,analysisJob=null,partial=null,analysisError='',reviewOpen=false,original=read('original',null)
-let botError=''
+let botError='',reviewReady=null,followAnalysis=true
 async function ready(){
  if(location.protocol==='file:')return false
  try{return (await Backend.request('/api/ready',{signal:AbortSignal.timeout(15000)})).ok}catch{return false}
@@ -248,6 +273,17 @@ function scoreText(p){
  if(p.mate!==null)return (p.mate>0?'Белые':'Чёрные')+' ставят мат в '+Math.abs(p.mate)
  return (p.cp>0?'+':'')+(p.cp/100).toFixed(2)
 }
+async function checkReviewReady(){
+ if(reviewReady!==null)return
+ reviewReady='pending'
+ try{
+  const res=await Backend.request('/api/ready',{signal:AbortSignal.timeout(12000)})
+  if(!res.ok)throw Error()
+  const state=await res.json()
+  reviewReady=state.analysis===false&&Backend.current()!=='local'?'missing':'ready'
+ }catch{reviewReady='error'}
+ if(screen==='play'&&reviewOpen)analysisPanel()
+}
 function analysisPanel(){
  const box=$('#analysis')
  $('main').classList.toggle('analysing',reviewOpen)
@@ -257,21 +293,32 @@ function analysisPanel(){
  if(!reviewOpen){box.innerHTML+=btn('review','Разбор партии','primary');return}
  const report=partial||game.report
  let html='<h2>Разбор партии</h2>'
- if(analysisJob)html+='<p>Анализ позиций · '+(partial?.rows.length||0)+' / '+(game.moves.length+1)+'</p>'+btn('cancel','Остановить','option')
- else if(!report)html+=(Backend.current()==='local'?'<p>Разбор выполнит наш движок прямо в этом браузере (без сервера он слабее Stockfish). Партия никуда не отправляется.</p>':'<p>Разбор выполнит Stockfish на сервере Chess. Ходы партии отправляются только на этот сервер.</p>')+btn('analyse','Начать разбор','primary')
+ if(analysisJob){
+  const done=partial?.rows.length||0,total=game.moves.length+1
+  html+='<div class="review-progress"><p>Анализ позиций · '+done+' / '+total+'</p><progress value="'+done+'" max="'+total+'" aria-label="Прогресс разбора"></progress></div>'+btn('cancel','Остановить','option')
+ }else if(!report){
+  void checkReviewReady()
+  if(reviewReady==='missing')html+='<p>На сервере не установлен Stockfish. Разбор недоступен.</p>'
+  else if(reviewReady==='error')html+='<p>Не удалось проверить доступность движка.</p>'+btn('probeReview','Повторить','option')
+  else if(reviewReady==='ready')html+='<p>'+(Backend.current()==='local'?'Разбор движком Chess в браузере.':'Разбор Stockfish на сервере Chess.')+'</p>'+btn('analyse','Начать разбор','primary')
+  else html+='<p role="status">Проверяем доступность движка…</p>'
+ }
  if(report){
   const rows=report.rows,p=rows[cursor],prev=rows[cursor-1]
-  html+='<small>'+report.version+' · '+report.nodes+' узлов на позицию · оценка за белых</small>'
-  html+='<div class="plot" aria-label="Оценка по ходам">'+rows.map((r,i)=>{
-   const v=r.mate!==null?Math.sign(r.mate):Math.tanh(r.cp/450)
-   return btn('go-'+i,'<i style="height:'+Math.max(2,Math.abs(v)*49)+'%;'+(v>=0?'bottom':'top')+':50%"></i>',(i===cursor?'here ':'')+(v<0?'negative':''),'title="'+(i?game.moves[i-1]:'Старт')+' · '+scoreText(r)+'"')
-  }).join('')+'</div>'
+  html+='<small>'+escapeText(report.version)+' · '+escapeText(report.nodes)+' узлов на позицию · оценка за белых</small>'
+  const values=rows.map(r=>r.mate!==null?Math.sign(r.mate):Math.tanh(r.cp/450))
+  const coords=values.map((v,n)=>[50+100*n,50-43*v])
+  const trackWidth=Math.max(100,100*values.length)
+  html+='<div class="plot report-chart" aria-label="Оценка по ходам">'+
+   '<svg viewBox="0 0 '+trackWidth+' 100" preserveAspectRatio="none" aria-hidden="true"><path class="report-axis" d="M0 50H'+trackWidth+'"/><polyline points="'+coords.map(p=>p.join(',')).join(' ')+'"/></svg>'+
+   rows.map((r,i)=>btn('go-'+i,'<i style="top:'+(50-43*values[i])+'%"></i>',i===cursor?'here':'',
+    'aria-label="'+escapeText((i?game.moves[i-1]:'Старт')+' · '+scoreText(r))+'" title="'+escapeText((i?game.moves[i-1]:'Старт')+' · '+scoreText(r))+'"')).join('')+'</div>'
   if(p){
    html+='<h3>'+scoreText(p)+(p.depth?' · глубина '+p.depth:'')+'</h3>'
    if(p.wdl)html+='<small>Белые / ничья / чёрные · '+p.wdl.map(n=>(n/10).toFixed(1)+'%').join(' / ')+'</small>'
    if(cursor&&prev?.lines.length)html+='<p><b>'+game.moves[cursor-1]+'</b> '+(p.verdict||'')+'<br>До хода движок предлагал '+prev.lines[0].san+'</p>'
    if(p.lines.length)html+='<h3>Продолжения</h3>'+p.lines.map(l=>'<p><b>'+scoreText(l)+'</b> '+l.san+'</p>').join('')
-   if(cursor&&!original)html+=btn('retry','Переиграть с предыдущего хода','option')
+   if(cursor&&!original)html+=btn('retry','Переиграть отсюда','option')
   }
   const errors=rows.map((r,i)=>r.verdict&&/^(Зевок|Ошибка|Неточность)/.test(r.verdict)?btn('go-'+i,i+'. '+game.moves[i-1]+' · '+r.verdict,'entry'):'').join('')
   if(errors)html+='<h3>Где потеряна оценка</h3>'+errors
@@ -284,11 +331,21 @@ function analysisPanel(){
 }
 async function analyse(){
  cancelAnalysis()
+ followAnalysis=true
  const job=analysisJob=new AbortController(),target=game
  analysisPanel()
  try{
   const report=await Analysis.analyse(target.start,target.moves.slice(),job.signal,r=>{
-   if(job===analysisJob){partial=r;analysisPanel()}
+   if(job===analysisJob&&game===target){
+    partial=r
+    if(screen==='play'&&reviewOpen){
+     if(followAnalysis&&target.result){
+      const next=Math.min(target.moves.length,r.rows.length-1)
+      if(next>=0&&cursor!==next){cursor=next;rebuild();draw()}
+     }
+     analysisPanel();ribbon()
+    }
+   }
   })
   if(job===analysisJob&&target===game){
    game.report=report;save('game',game)
@@ -296,7 +353,7 @@ async function analyse(){
    if(record){record.report=report;save('archive',archive)}
   }
  }catch(e){if(job===analysisJob)analysisError='Разбор не завершён. '+e.message}
- finally{if(job===analysisJob){analysisJob=null;partial=null;analysisPanel()}}
+ finally{if(job===analysisJob){analysisJob=null;partial=null;if(screen==='play'&&reviewOpen){analysisPanel();ribbon()}}}
 }
 function square(s){
  if(!game||screen!=='play')return
@@ -337,28 +394,48 @@ function full(){
 }
 const themes=[['#e7e9d9','#76968a'],['#f1daba','#ad7957'],['#e0e8f0','#718ba8']]
 function theme(){['--light','--dark'].forEach((k,i)=>document.documentElement.style.setProperty(k,themes[prefs.theme][i]))}
+let profileMode='rapid',profileDate=null,profileData=null,pendingAvatar=null
 function profile(){
- const p=PlayerStats.summarize(archive)
- const byColor=c=>{
-  const games=archive.filter(g=>!g.imported&&g.mode==='bot'&&g.human===c)
-  return games.length?Math.round(100*games.filter(g=>PlayerStats.outcome(g)==='win').length/games.length)+'%':'—'
+ const stats=Data.playerStats(archive)
+ profileData=ProfileView.stats(archive,profileMode,profileDate)
+ const {summary,colors,best,streak,window,day}=profileData
+ const rate=ProfileView.total(summary)?Math.round(100*summary.win/ProfileView.total(summary))+'%':'—'
+ const cards=ProfileView.modes.map(([key,label])=>btn('profileMode-'+key,pcIcon(key)+
+  label+' <b>'+(stats.ratings[key]??'—')+'</b>','option'+(key===profileMode?' on':''),'aria-pressed="'+String(key===profileMode)+'"')).join('')
+ const metrics=(items,compact=false)=>{
+  const symbols={'Рейтинг задач':'puzzle','Решено задач':'evo-solve','Всего партий':'history','С ботами':'bot','Партий':'local','Победы':'win','Ничьи':'draw','Поражения':'loss','Доля побед':'chart-no-axes-combined','Лучшая серия':'flame','Текущая серия побед':'flame','Белыми':'evo-start','Чёрными':'evo-start'}
+  return '<dl class="profile-metrics'+(compact?' compact':'')+'">'+items.map(([label,n])=>'<div><dt>'+pcIcon(symbols[label])+'<span>'+label+'</span></dt><dd>'+n+'</dd></div>').join('')+'</dl>'
  }
- modal('Мой профиль','<div class="welcome">'+face()+'<div><b>'+escapeText(me.name)+'</b><small>'+escapeText(me.country||'Страна не указана')+' · локальный профиль с '+escapeText(me.created)+'</small></div>'+btn('edit','Изменить')+'</div>'+
- '<h3>Партии с людьми · Elo</h3><div class="ratings">'+['Пуля','Блиц','Рапид'].map(t=>'<span>'+t+'<b>—</b></span>').join('')+'</div>'+
- '<p>Рейтинг и график появятся после первых рейтинговых партий по сети. Локальные игры на Elo не влияют.</p>'+
- '<h3>Против ботов · '+p.bot+'</h3><div class="ratings"><span>Победы<b>'+p.win+'</b></span><span>Ничьи<b>'+p.draw+'</b></span><span>Поражения<b>'+p.loss+'</b></span></div>'+
- '<p>Рейтинг против ботов пока не рассчитан.</p>'+
- '<label><input type="checkbox" id="privateColors" '+(prefs.privateColors?'checked':'')+'> Показывать мне победы по цвету</label>'+
- (prefs.privateColors?'<p>Белыми — '+byColor('w')+' · чёрными — '+byColor('b')+'<br><small>Только в твоём профиле</small></p>':'')+
- '<h3>Всего в истории · '+p.total+'</h3><p>Локальные — '+p.local+' · импортированные — '+p.imported+'</p>'+btn('archive','Вся история партий','primary'))
+ const split=(label,x)=>metrics([[label,ProfileView.total(x)],['Победы',x.win],['Ничьи',x.draw],['Поражения',x.loss]])
+ modal('Профиль','<div class="profile-cover">'+face()+'<div><h3>'+escapeText(me.name)+' '+ProfileView.flag(me.country)+'</h3><small>С '+escapeText(me.created)+'</small></div>'+btn('edit','Изменить','option')+'</div>'+
+  metrics([['Рейтинг задач',stats.puzzles.rating],['Решено задач',stats.puzzles.solved],['Всего партий',stats.games.total],['С ботами',stats.games.vsBot]],true)+
+  '<h3>Контроль времени</h3><div class="profile-modes">'+cards+'</div><small>Сетевой Elo появится после запуска онлайна.</small>'+
+  '<h3>Активность против ботов</h3>'+ProfileView.chart(window,day.day,btn)+
+  '<section class="profile-day-summary" aria-live="polite"><strong>'+day.label+'</strong>'+split('Партий',day)+'</section>'+
+  '<h3>За всё время в этом режиме</h3>'+metrics([['Партий',ProfileView.total(summary)],['Победы',summary.win],['Ничьи',summary.draw],['Поражения',summary.loss],['Доля побед',rate],['Лучшая серия',best],['Текущая серия побед',streak]])+
+  '<label class="profile-toggle"><input type="checkbox" id="privateColors" '+(prefs.privateColors?'checked':'')+'> Победы по цветам</label>'+
+  (prefs.privateColors?'<div class="profile-colors">'+split('Белыми',colors.w)+split('Чёрными',colors.b)+'</div>':''))
+ dialog.classList.add('profile-dialog')
 }
 function editProfile(){
- modal('Изменить профиль','<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label><label>Страна<input id="country" maxlength="48" value="'+escapeText(me.country)+'"></label><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+btn('saveProfile','Сохранить','primary'))
+ pendingAvatar=null
+ modal('Изменить профиль','<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label><fieldset class="flag-picker"><legend>Флаг</legend>'+ProfileView.countryPicker(me.country)+'</fieldset><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
+  '<label>Своя картинка<input type="file" id="customAvatar" accept="image/png,image/jpeg,image/webp"></label><p id="avatarStatus" role="status"></p>'+
+  btn('resetAvatar','Вернуть фигуру','option')+btn('saveProfile','Сохранить','primary'))
 }
+
 function settings(){
- const select=(key,label,options)=>'<label>'+label+'<select id="'+key+'">'+options.map(([v,t])=>'<option value="'+v+'" '+(Number(prefs[key])===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'
- modal('Настройки',select('theme','Цвет доски',[[0,'Шалфей'],[1,'Орех'],[2,'Сланец']])+select('speed','Перемещение фигур',[[0,'Без анимации'],[100,'Быстро'],[180,'Обычно'],[320,'Медленно']])+
- [['coords','Координаты'],['hints','Возможные ходы'],['sound','Звуки ходов и результата'],['botPause','Бот делает паузу, будто думает']].map(([k,t])=>'<div><label><input type="checkbox" id="'+k+'" '+(prefs[k]?'checked':'')+'> '+t+'</label></div>').join(''))
+ const toggles=(items)=>items.map(([key,iconName,label])=>'<label class="setting-control">'+pcIcon(iconName)+'<span>'+label+'</span>'+
+  '<input type="checkbox" id="'+key+'" '+(prefs[key]?'checked':'')+'></label>').join('')
+ const select=(key,iconName,label,options)=>'<label class="setting-control">'+pcIcon(iconName)+'<span>'+label+'</span><select id="'+key+'">'+
+  options.map(([v,t])=>'<option value="'+v+'" '+(Number(prefs[key])===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'
+ const block=(iconName,title,controls)=>'<section class="setting-group"><h3>'+pcIcon(iconName)+title+'</h3>'+controls+'</section>'
+ modal('Настройки','<div class="settings-grid">'+
+  block('local','Доска',select('theme','evo-start','Цвет доски',[[0,'Шалфей'],[1,'Орех'],[2,'Сланец']])+
+   toggles([['coords','evo-cross','Координаты'],['hints','lightbulb','Возможные ходы']]))+
+  block('evo-next','Игра',select('speed','blitz','Анимация ходов',[[0,'Без анимации'],[100,'Быстро'],[180,'Обычно'],[320,'Медленно']])+
+   toggles([['sound','flag','Звуки ходов и результата'],['botPause','rapid','Пауза перед ходом бота']]))+'</div>')
+ dialog.classList.add('settings-dialog')
 }
 function historyDialog(){modal('История партий',records())}
 function replaceGame(fn){
@@ -376,13 +453,16 @@ document.addEventListener('click',async e=>{
   $('#hamburger').setAttribute('aria-expanded',String(open));return
  }
  case 'home':screen='menu';break
- case 'playmenu':screen='menu';break
+ case 'playmenu':return modal('Играть',playModes())
+ case 'pcEnd':return modal('Завершить партию','<div class="pc-end-actions">'+btn('draw',pcIcon('handshake')+'Предложить ничью','option')+btn('resign',pcIcon('flag')+'Сдаться','option danger')+'</div>')
+ case 'pcTime':onlineControl=v;return onlineChoices()
  case 'friends':return modal('Игра с другом','<p>Сетевые приглашения появятся позже. Можно будет выбрать друга, отправить ссылку или поделиться кодом.</p>'+btn('local','Сыграть на одном устройстве','primary'))
  case 'learn':dialog.close();screen='learn';break
  case 'puzzles':dialog.close();screen='puzzles';break
  case 'analysis':dialog.close();if(game&&(game.result||game.imported)){screen='play';showResult=false;reviewOpen=true;break}return modal('Анализ','<p>Открой завершённую партию или загрузи запись для разбора.</p>'+btn('archive','Из истории','option')+btn('io','PGN / FEN','option'))
  case 'edit':return editProfile()
- case 'saveProfile':me.name=$('#nickname').value.trim()||'Игрок';me.country=$('#country').value.trim();me.avatar=$('#avatar').value;save('player',me);render();return profile()
+ case 'resetAvatar':pendingAvatar='';dialog.querySelector('[data-a="saveProfile"]').disabled=false;$('#customAvatar').value='';$('#avatarStatus').textContent='Будет показана фигура.';return
+ case 'saveProfile':me.name=$('#nickname').value.trim()||'Игрок';me.country=dialog.querySelector('[name="country"]:checked')?.value||'';me.avatar=$('#avatar').value;if(pendingAvatar!==null)me.avatarImage=pendingAvatar;save('player',me);render();return profile()
  case 'custom':time=-1;break
  case 'unbot':labBot=null;break
  case 'retryBot':botError='';break
@@ -391,6 +471,7 @@ document.addEventListener('click',async e=>{
  case 'adaptive':prefs.adaptive=!prefs.adaptive;save('prefs',prefs);break
  case 'review':showResult=false;reviewOpen=true;render();$('#analysis').scrollIntoView({block:'nearest'});return
  case 'hideReview':cancelAnalysis();reviewOpen=false;break
+ case 'probeReview':reviewReady=null;return analysisPanel()
  case 'analyse':return analyse()
  case 'cancel':cancelAnalysis();break
  case 'retry':{
@@ -404,8 +485,8 @@ document.addEventListener('click',async e=>{
   if(!original)return
   cancelAnalysis();game=original.game;cursor=original.cursor;flipped=original.flipped
   original=null;save('original',null);save('game',game);reviewOpen=true;showResult=false;rebuild();break
- case 'choose':mode=v;screen='setup';break
- case 'online':return modal('Игра онлайн','<p>Для игры по сети нужен сервер. Пока можно сыграть с человеком на одном устройстве.</p>'+btn('local','Играть локально','primary'))
+ case 'choose':dialog.close();mode=v;screen='setup';break
+ case 'online':return onlineChoices()
  case 'local':dialog.close();mode='local';screen='setup';break
  case 'dismiss':showResult=false;break
  case 'result':showResult=true;break
@@ -422,13 +503,15 @@ document.addEventListener('click',async e=>{
   return replaceGame(()=>begin())
  }
  case 'flip':flipped=!flipped;break
- case 'go':showResult=false;cursor=+v;rebuild();break
+ case 'go':showResult=false;followAnalysis=false;cursor=+v;rebuild();break
  case 'new':screen='setup';mode=game.mode;break
  case 'promote':dialog.close();return move({from:selected,to:dialog.dataset.to,promotion:v})
- case 'resign':if(confirm('Сдаться и завершить партию?')&&tick())win(other(game.mode==='bot'?game.human:game.turn),'сдача');return
- case 'draw':if(confirm('Завершить партию вничью по соглашению?')&&tick())finish('Ничья по соглашению','1/2-1/2');return
+ case 'resign':if(confirm('Сдаться и завершить партию?')&&tick()){dialog.close();win(other(game.mode==='bot'?game.human:game.turn),'сдача')}return
+ case 'draw':if(confirm('Завершить партию вничью по соглашению?')&&tick()){dialog.close();finish('Ничья по соглашению','1/2-1/2')}return
  case 'core':dialog.close();screen='core';break
  case 'lab':dialog.close();screen='sandbox';break
+ case 'profileMode':profileMode=v;profileDate=null;profile();return document.querySelector('[data-a="'+a+'"]')?.focus()
+ case 'profileDay':profileDate=profileData.window[+v]?.day;profile();return document.querySelector('[data-a="'+a+'"]')?.focus()
  case 'profile':return profile()
  case 'archive':return historyDialog()
  case 'record':return replaceGame(()=>{
@@ -460,8 +543,19 @@ document.addEventListener('click',async e=>{
 })
 function looksFen(s){return s.trim().split(/\s/)[0].split('/').length===8}
 document.addEventListener('input',e=>{if(e.target.id==='minutes'&&e.target.validity.valid&&e.target.value)customMinutes=Number(e.target.value)})
-dialog.onchange=e=>{
+dialog.onchange=async e=>{
  const k=e.target.id
+ if(k==='customAvatar'){
+  const file=e.target.files[0],status=$('#avatarStatus'),saveButton=dialog.querySelector('[data-a="saveProfile"]')
+  if(!file)return
+  saveButton.disabled=true;status.textContent='Обработка изображения…'
+  try{
+   const cropped=await ProfileView.crop(file)
+   if(status.isConnected&&e.target.files[0]===file){pendingAvatar=cropped;status.textContent='Изображение готово. Сохраните профиль.'}
+  }catch(error){if(status.isConnected&&e.target.files[0]===file)status.textContent=error.message}
+  finally{if(saveButton.isConnected&&(e.target.files[0]===file||!e.target.files.length))saveButton.disabled=false}
+  return
+ }
  if(!['theme','speed','coords','hints','sound','privateColors','botPause'].includes(k))return
  prefs[k]=['theme','speed'].includes(k)?Number(e.target.value):e.target.checked
  save('prefs',prefs);theme();document.body.classList.toggle('noMotion',!prefs.speed)

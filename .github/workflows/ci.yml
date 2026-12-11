@@ -85,14 +85,12 @@ jobs:
           git -c "http.https://github.com/.extraheader=$auth" push --force origin site
       # Publishes the same files to Cloudflare Workers (docs/DEPLOY.md). Runs only when the owner has put
       # the secret CHESS_API_TOKEN (Cloudflare token; CLOUDFLARE_ACCOUNT_ID is optional) into the repository settings; the token
-      # is given to this step alone, not to the build.
+      # is given to this step alone, not to the build. With the right «D1 — Edit» the script also sets up the
+      # accounts database and its secret (scripts/site/deploy.sh); without it the site goes out, accounts are off.
       - name: Deploy to Cloudflare
         if: env.HAS_CLOUDFLARE_TOKEN == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CHESS_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: |
-          node --version
-          cd dist/site
-          npx --yes wrangler@4.172.1 deploy
+        run: scripts/site/deploy.sh

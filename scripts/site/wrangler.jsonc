@@ -1,10 +1,15 @@
-// Cloudflare Workers: a site made only of files (no server code).
+// Cloudflare Workers: the site's files plus a small Worker for accounts and the owner's lab (cloud/worker.mjs).
 // The folder "public" is built by scripts/build-site.sh; the branch "site" holds the result.
+// Files are served directly; the Worker runs only for /api/* (free requests are counted only there).
+// The database (D1 "chess-cloud") is added by scripts/site/deploy.sh when the token may use D1.
 {
   "name": "chess",
+  "main": "worker.mjs",
   "compatibility_date": "2025-06-01",
   "assets": {
     "directory": "./public",
-    "not_found_handling": "none"
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*"]
   }
 }

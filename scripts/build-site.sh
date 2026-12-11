@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the site for static hosting (Cloudflare) into dist/site:
 #   dist/site/wrangler.jsonc   Cloudflare settings
+#   dist/site/worker.mjs       accounts and the owner's lab (cloud/), only for /api/*
+#   dist/site/migrations/      tables of the database D1
 #   dist/site/public/          the interface (web/), both WebAssembly modules, _headers
 # Without our server the browser runs the engine, review and Evolution Core itself
 # (web/core/backend.js → web/core/lab-worker.js → chess_lab.wasm).
@@ -26,4 +28,6 @@ sed -i 's/^ const STATIC_SITE=false$/ const STATIC_SITE=true/' dist/site/public/
 grep -qx ' const STATIC_SITE=true' dist/site/public/core/backend.js || { echo "backend.js: STATIC_SITE not set" >&2; exit 1; }
 install -m 644 scripts/site/_headers dist/site/public/_headers
 install -m 644 scripts/site/wrangler.jsonc dist/site/wrangler.jsonc
+install -m 644 cloud/worker.mjs dist/site/worker.mjs
+install -D -m 644 -t dist/site/migrations cloud/migrations/*.sql
 echo "Site: dist/site ($(find dist/site/public -type f | wc -l) files, $(du -sh dist/site/public | cut -f1))"

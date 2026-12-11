@@ -1,0 +1,60 @@
+# Аккаунты и лаборатория владельца в облаке (`/api/account/*`, `/api/cloud/*`)
+
+Программа: `cloud/worker.mjs` (Cloudflare Worker, JavaScript — решение владельца 2026-12-11).
+База: Cloudflare D1 `chess-cloud`, таблицы в `cloud/migrations/`. Тест: `tests/cloud.test.cjs`.
+Выкладка: `scripts/site/deploy.sh` (CI). Worker запускается только для `/api/*`, остальное — файлы сайта.
+
+Эти пути есть только в интернете (на Cloudflare). Локального сервера и браузерного `local.rs` у них нет:
+`Backend.request` отправляет их в сеть всегда.
+
+## Общие правила
+
+- Только `GET` и `POST`. Тело — JSON (`Content-Type: application/json`), аккаунт ≤ 4 КБ, лаборатория ≤ 8 МБ.
+- `POST` принимается только с `Origin`, равным адресу сайта (иначе 403).
+- Вход — cookie `__Host-sid` (HttpOnly, Secure, SameSite=Strict, 30 дней). В базе только SHA-256 токена.
+- Ошибка: `{error: "текст"}` и код 400/401/403/404/409/413/415/429/503.
+  503 «Облако ещё не настроено» — у Worker'а нет базы или секрета.
+- Текст ошибок может содержать имя устройства, введённое пользователем: показывать только через `esc`.
+
+## Пароль
+
+Пароль не уходит с устройства. Браузер считает
+`key = hex(PBKDF2-SHA256(пароль, соль = "chess:" + ник в нижнем регистре, 600 000 раундов, 32 байта))`
+и шлёт только `key` (64 hex). Worker хранит `HMAC-SHA256(PEPPER, "password:" + случайная соль + ":" + key)`.
+`PEPPER` — секрет Cloudflare, создаётся в CI случайно, в репозитории и у Claude его нет.
+
+Ник: 3–20 символов, латиница, кириллица, цифры, `_`, `-`. Ник уникален без учёта регистра.
+
+## Аккаунт
+
+| Путь | Тело | Ответ |
+|---|---|---|
+| `POST /api/account/register` | `{nick, key}` | `{nick, role, totp}` + cookie |
+| `POST /api/account/login` | `{nick, key, code?}` | то же; 401 `{need:"totp"}` — нужен код |
+| `POST /api/account/logout` | `{}` | `{ok:true}` |
+| `GET /api/account/me` | — | `{nick, role, totp}` или `{nick:null}` |
+| `POST /api/account/password` | `{key, newKey}` | `{nick, role, totp}` + новая cookie; остальные сеансы закрыты |
+| `POST /api/account/totp/start` | `{}` | `{secret, uri}` — ключ для приложения (base32) и ссылка `otpauth://` |
+| `POST /api/account/totp/enable` | `{code}` | `{totp:true, recovery:[8 кодов]}` — коды показываются один раз |
+| `POST /api/account/totp/disable` | `{code}` | `{totp:false}` |
+
+`code` — 6 цифр из приложения или одноразовый код восстановления (10 символов).
+`role`: `user` или `owner`. Владельца назначает CI (не сайт).
+
+Лимиты подбора: с одного адреса за 10 минут — регистрация 10, вход 20, смена пароля 10, коды 20 (дальше 429).
+На аккаунт — 10 ошибок подряд, и вход закрыт на 15 минут.
+
+## Лаборатория владельца (`role = owner`, иначе 403)
+
+Файлы: `bots.json`, `sandbox.json`, `G<n>.json`; содержимое — gzip в base64, до 1,9 МБ на файл, до 3000 файлов.
+Писать может только устройство, у которого «замок» (lease, 180 с, продлевается каждым сохранением).
+
+| Путь | Тело | Ответ |
+|---|---|---|
+| `GET /api/cloud/lab` | — | `{files:[{name,size,updatedAt}], lease:{device,until}\|null}` |
+| `GET /api/cloud/lab/file/<name>` | — | `{name, data, updatedAt}` |
+| `POST /api/cloud/lab/lease` | `{device, take?:false, force?:true}` | `{lease}`; 409 — замок у другого устройства |
+| `POST /api/cloud/lab/files` | `{device, files:[{name,data}]}` (≤ 50 за раз) | `{saved}`; 409 — замка нет |
+| `POST /api/cloud/lab/reset` | `{confirm:"reset"}` | `{reset:true}` — всё удалено |
+
+`device` — 1–40 символов без управляющих и без `<`, `>`.

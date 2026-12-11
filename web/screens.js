@@ -188,14 +188,14 @@ const Screens=(()=>{
  // The recovery codes as a text file on the device.
  function codesFile(){
   const who=Account.known()
-  const text='Chess — коды восстановления\nНик: '+(who?.nick||'')+'\nДата: '+new Date().toISOString().slice(0,10)+'\n\n'+ACC.recovery.join('\n')+'\n\nКаждый код работает один раз, вместо кода из приложения.\n'
+  const text='Chess — коды восстановления\nЛогин: '+(who?.login||'')+'\nДата: '+new Date().toISOString().slice(0,10)+'\n\n'+ACC.recovery.join('\n')+'\n\nКаждый код работает один раз, вместо кода из приложения.\n'
   const link=document.createElement('a')
   link.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}))
   link.download='chess-recovery-codes.txt'
   document.body.appendChild(link);link.click();link.remove()
   setTimeout(()=>URL.revokeObjectURL(link.href),10000)
  }
- const field=(id,label,type,auto,extra='')=>'<label class="field"><span>'+label+'</span><input id="'+id+'" type="'+type+'" autocomplete="'+auto+'" maxlength="'+(type==='password'?200:20)+'" '+extra+'></label>'
+ const field=(id,label,type,auto,extra='',value='')=>'<label class="field"><span>'+label+'</span><input id="'+id+'" type="'+type+'" autocomplete="'+auto+'" maxlength="'+(type==='password'?200:32)+'" value="'+esc(value)+'" '+extra+'></label>'
  const val=id=>root?.querySelector('#'+id)?.value??''
  function accountMsg(text,ok){const m=root?.querySelector('#acc-msg');if(m){m.textContent=text;m.className=ok?'note':'error'}}
  // Inside the gate (core/gate.js) the screen is the site's front door.
@@ -204,13 +204,18 @@ const Screens=(()=>{
   if(current!=='account'||!root)return
   const who=Account.known()
   let html='<div class="screen account">'+accountHead()
-  if(!who?.nick){
-   html+='<div class="account-cards"><div class="card"><h2>Вход</h2>'+field('acc-nick','Ник','text','username')+field('acc-pass','Пароль','password','current-password')+
+  if(!who?.login){
+   html+='<div class="account-cards"><div class="card"><h2>Вход</h2>'+field('acc-login','Логин','text','username')+field('acc-pass','Пароль','password','current-password')+
     '<div id="acc-code-box" hidden>'+field('acc-code','Код из приложения','text','one-time-code','inputmode="numeric"')+'</div>'+b('login','Войти','primary')+'</div>'+
-    '<div class="card"><h2>Регистрация</h2>'+field('acc-new-nick','Ник','text','username')+field('acc-new-pass','Пароль','password','new-password')+
+    '<div class="card"><h2>Регистрация</h2>'+field('acc-new-login','Логин (от '+Account.LOGIN_MIN+' символов, его видите только вы)','text','username')+field('acc-new-pass','Пароль','password','new-password')+
     field('acc-new-pass2','Пароль ещё раз','password','new-password')+(ACC.captchaKey?'<div id="acc-captcha"></div>':'')+b('register','Создать аккаунт','primary')+'</div></div>'
   }else{
-   html+='<p class="account-who">Вы вошли: <b>'+esc(who.nick)+'</b>'+(who.role==='owner'?' · владелец':'')+'</p><div class="account-cards"><div class="card"><h2>Коды из приложения</h2>'
+   const owner=who.role==='owner'
+   html+='<p class="account-who">Вы вошли: <b>'+esc(who.nick||who.login)+'</b>'+(owner?' · владелец':'')+' · id <b>'+esc(who.id)+'</b></p><div class="account-cards">'+
+    '<div class="card"><h2>Ник</h2><p>'+(who.nick?'Ваш ник: <b>'+esc(who.nick)+'</b>':'Ника пока нет: друзья найдут вас по id')+'</p>'+
+    field('acc-nick','Ник ('+(owner?'любой свободный':'от '+Account.NICK_MIN+' символов, у каждого свой')+')','text','nickname','',who.nick||'')+b('nick','Сохранить ник','option')+
+    (owner?field('acc-id','id','number','off','min="1" max="99999999"',String(who.id??''))+b('setid','Сменить id','option'):'')+'</div>'+
+    '<div class="card"><h2>Коды из приложения</h2>'
    if(ACC.recovery)html+='<p>Коды восстановления. Сохраните — больше не покажутся:</p><pre class="account-codes">'+ACC.recovery.map(esc).join('\n')+'</pre>'+b('codesfile','Скачать файлом','option')+b('recoverydone','Сохранил','primary')
    else if(who.totp)html+='<p>Включены.</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
    else if(ACC.setup)html+='<p>Ключ для приложения (Google Authenticator, Aegis, 2FAS):</p><pre class="account-codes">'+esc(ACC.setup.secret.replace(/(.{4})/g,'$1 ').trim())+'</pre>'+
@@ -220,7 +225,7 @@ const Screens=(()=>{
     field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','option')+'</div></div>'+b('logout','Выйти','option')
   }
   root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
-  if(!who?.nick)showCaptcha()
+  if(!who?.login)showCaptcha()
  }
  // Runs one request; the screen is redrawn on success, on failure the typed fields stay.
  async function accountDo(fn,done){
@@ -246,11 +251,13 @@ const Screens=(()=>{
   leave(){ACC.setup=null;ACC.recovery=null;if(ACC.widget!==null)try{window.turnstile?.remove(ACC.widget)}catch{};ACC.widget=null},
   click(x){
    switch(x){
-    case 'login':return accountDo(()=>Account.login(val('acc-nick').trim(),val('acc-pass'),val('acc-code')))
+    case 'login':return accountDo(()=>Account.login(val('acc-login').trim(),val('acc-pass'),val('acc-code')))
     case 'register':
      if(val('acc-new-pass')!==val('acc-new-pass2'))return accountMsg('Пароли не совпадают',false)
      if(ACC.captchaKey&&!ACC.captcha)return accountMsg('Пройдите проверку «я не робот»',false)
-     return accountDo(()=>Account.register(val('acc-new-nick').trim(),val('acc-new-pass'),ACC.captcha))
+     return accountDo(()=>Account.register(val('acc-new-login').trim(),val('acc-new-pass'),ACC.captcha))
+    case 'nick':return accountDo(()=>Account.setNick(val('acc-nick')),'Ник сохранён')
+    case 'setid':return accountDo(()=>Account.setId(val('acc-id')),'id изменён')
     case 'logout':return accountDo(()=>Account.logout())
     case 'password':
      if(val('acc-next')!==val('acc-next2'))return accountMsg('Пароли не совпадают',false)

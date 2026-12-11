@@ -20,22 +20,30 @@
 ## Пароль
 
 Пароль не уходит с устройства. Браузер считает
-`key = hex(PBKDF2-SHA256(пароль, соль = "chess:" + ник в нижнем регистре, 600 000 раундов, 32 байта))`
+`key = hex(PBKDF2-SHA256(пароль, соль = "chess:" + логин в нижнем регистре, 600 000 раундов, 32 байта))`
 и шлёт только `key` (64 hex). Worker хранит `HMAC-SHA256(PEPPER, "password:" + случайная соль + ":" + key)`.
 `PEPPER` — секрет Cloudflare, создаётся в CI случайно, в репозитории и у Claude его нет.
 
-Ник: 3–20 символов, латиница, кириллица, цифры, `_`, `-`. Ник уникален без учёта регистра.
+Имена (владелец, 2026-12-11), символы — латиница, кириллица, цифры, `_`, `-`, без учёта регистра:
+- **логин** — только для входа, его не видит никто: 6–32 символа, уникален (у аккаунтов до 2026-12-11 логин —
+  их старый ник, может быть 3–5 символов);
+- **ник** — публичный, уникальный, задаётся потом на экране «Аккаунт»: 5–20 символов, слова вроде owner, admin,
+  moderator, support, chess, «админ», «владелец» (и с похожими буквами: 0wn3r) не принимаются;
+- **id** — случайные 8 цифр, выдаёт сайт, пользователь не меняет. Друзей ищут по нику или по id.
+- Владелец может взять любой свободный ник (1–20 символов, запреты не действуют) и любой свободный id (1–99999999).
 
 ## Аккаунт
 
 | Путь | Тело | Ответ |
 |---|---|---|
 | `GET /api/account/config` | — | `{captcha}` — ключ сайта Turnstile или `null` |
-| `POST /api/account/register` | `{nick, key, captcha?}` | `{nick, role, totp}` + cookie |
-| `POST /api/account/login` | `{nick, key, code?}` | то же; 401 `{need:"totp"}` — нужен код |
+| `POST /api/account/register` | `{login, key, captcha?}` | `{id, login, nick, role, totp}` + cookie |
+| `POST /api/account/login` | `{login, key, code?}` | то же; 401 `{need:"totp"}` — нужен код |
 | `POST /api/account/logout` | `{}` | `{ok:true}` |
-| `GET /api/account/me` | — | `{nick, role, totp}` или `{nick:null}` |
-| `POST /api/account/password` | `{key, newKey}` | `{nick, role, totp}` + новая cookie; остальные сеансы закрыты |
+| `GET /api/account/me` | — | `{id, login, nick, role, totp}` или `{login:null}` |
+| `POST /api/account/password` | `{key, newKey}` | то же + новая cookie; остальные сеансы закрыты |
+| `POST /api/account/nick` | `{nick}` | то же; 409 — ник занят |
+| `POST /api/account/id` | `{id}` (число) | то же; только владелец, 409 — занят |
 | `POST /api/account/totp/start` | `{}` | `{secret, uri}` — ключ для приложения (base32) и ссылка `otpauth://` |
 | `POST /api/account/totp/enable` | `{code}` | `{totp:true, recovery:[8 кодов]}` — коды показываются один раз |
 | `POST /api/account/totp/disable` | `{code}` | `{totp:false}` |
@@ -68,8 +76,8 @@
 
 `device` — 1–40 символов без управляющих и без `<`, `>`.
 
-Назначить владельца: GitHub → Actions → **Owner** → Run workflow → ник (`.github/workflows/owner.yml`).
-Владелец один: прежний становится обычным. Ник, которого нет, ничего не меняет.
+Назначить владельца: GitHub → Actions → **Owner** → Run workflow → id аккаунта (`.github/workflows/owner.yml`).
+Владелец один: прежний становится обычным. id, которого нет, ничего не меняет.
 
 ## Лаборатория в браузере (`web/core/lab-worker.js`)
 

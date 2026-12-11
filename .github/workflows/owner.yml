@@ -1,12 +1,13 @@
 # Makes an account of the site the owner of the lab (Evolution Core, the lab in the cloud); every other account
-# becomes an ordinary one. Run by hand: Actions → Owner → Run workflow → nick (docs/DEPLOY.md).
-# Only people who can write to this repository can run it. The nick is checked before it reaches the database.
+# becomes an ordinary one. Run by hand: Actions → Owner → Run workflow → the account's id (the 8 digits shown
+# on the «Аккаунт» screen; the login stays private). Only people who can write to this repository can run it.
+# The id is checked to be a number before it reaches the database; an id nobody has changes nothing.
 name: Owner
 on:
   workflow_dispatch:
     inputs:
-      nick:
-        description: Ник аккаунта на сайте
+      id:
+        description: id аккаунта на сайте (экран «Аккаунт»)
         required: true
         type: string
 permissions:
@@ -18,20 +19,18 @@ jobs:
     steps:
       - name: Set the owner in the database
         env:
-          NICK: ${{ inputs.nick }}
+          ACCOUNT_ID: ${{ inputs.id }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CHESS_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
         run: |
           sql=$(node -e '
-            const nick=process.env.NICK.trim()
-            if(!/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/.test(nick)){console.error("Ник: 3–20 символов, буквы, цифры, _ и -");process.exit(1)}
-            const key=nick.toLowerCase()
-            process.stdout.write("UPDATE users SET role=CASE WHEN nick_key=\x27"+key+"\x27 THEN \x27owner\x27 ELSE \x27user\x27 END WHERE (role=\x27owner\x27 OR nick_key=\x27"+key+"\x27) AND EXISTS(SELECT 1 FROM users WHERE nick_key=\x27"+key+"\x27); SELECT nick, role FROM users WHERE role=\x27owner\x27;")')
+            const id=process.env.ACCOUNT_ID.trim()
+            if(!/^[1-9][0-9]{0,7}$/.test(id)){console.error("id: число от 1 до 99999999");process.exit(1)}
+            process.stdout.write("UPDATE users SET role=CASE WHEN public_id="+id+" THEN \x27owner\x27 ELSE \x27user\x27 END WHERE (role=\x27owner\x27 OR public_id="+id+") AND EXISTS(SELECT 1 FROM users WHERE public_id="+id+"); SELECT public_id, role FROM users WHERE role=\x27owner\x27;")')
           npx --yes wrangler@4.172.1 d1 execute chess-cloud --remote --json --command "$sql" > result.json
           node -e '
             const out=JSON.parse(require("fs").readFileSync("result.json","utf8"))
             const owners=out.at(-1).results
-            // A nick that is not registered changes nothing (the current owner stays).
-            console.log("Владелец:",owners.map(r=>r.nick).join(", ")||"никого")
-            if(!owners.some(r=>r.nick.toLowerCase()===process.env.NICK.trim().toLowerCase())){console.log("::error::Аккаунт с таким ником не найден — сначала зарегистрируйся на сайте");process.exit(1)}'
+            console.log("Владелец: id",owners.map(r=>r.public_id).join(", ")||"никого")
+            if(!owners.some(r=>String(r.public_id)===process.env.ACCOUNT_ID.trim())){console.log("::error::Аккаунта с таким id нет — сначала зарегистрируйся на сайте");process.exit(1)}'

@@ -3,7 +3,7 @@
 // tables in cloud/migrations. Secret env.PEPPER (created by CI, never in the repository).
 // Docs: docs/api/accounts.md.
 //
-// Passwords never reach this Worker: the browser sends key = PBKDF2-SHA256(password, "chess:"+nick in lower case, 600 000 rounds)
+// Passwords never reach this Worker: the browser sends key = PBKDF2-SHA256(password, "chess:"+login in lower case, 600 000 rounds)
 // (web/core/account.js); here key is mixed with a random salt and the secret pepper (HMAC). A copy of the
 // database alone gives nothing; with the pepper too, every guess still costs 600 000 rounds.
 
@@ -16,7 +16,10 @@ const MAX_LAB_FILES=3000
 const LEASE_SECONDS=180
 const REGISTER_PER_DAY=300          // all addresses together: bots cannot fill the database
 const TURNSTILE_VERIFY='https://challenges.cloudflare.com/turnstile/v0/siteverify'
-const NICK=/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/
+// Login: private, only to sign in (6–32; accounts made before 2026-12-11 may have 3–5). Nick: public and unique,
+// 5–20, no reserved words; the owner may take any free nick of 1–20 letters. id: random 8 digits.
+const NAME=/^[A-Za-z0-9А-Яа-яЁё_-]+$/
+const LOGIN_MIN=6,LOGIN_OLD_MIN=3,LOGIN_MAX=32,NICK_MIN=5,NICK_MAX=20
 const KEY=/^[0-9a-f]{64}$/
 const LAB_NAME=/^(bots|sandbox)\.json$|^G[1-9][0-9]{0,4}\.json$/
 const DEVICE=/^[^\u0000-\u001f<>]{1,40}$/
@@ -62,6 +65,8 @@ async function route(request,env,url){
   case '/api/account/logout':return post(()=>logout(ctx))
   case '/api/account/me':return get(()=>me(ctx))
   case '/api/account/password':return post(()=>changePassword(ctx))
+  case '/api/account/nick':return post(()=>changeNick(ctx))
+  case '/api/account/id':return post(()=>changeId(ctx))
   case '/api/account/totp/start':return post(()=>totpStart(ctx))
   case '/api/account/totp/enable':return post(()=>totpEnable(ctx))
   case '/api/account/totp/disable':return post(()=>totpDisable(ctx))
@@ -87,7 +92,20 @@ async function body(ctx,limit){
  try{const v=JSON.parse(text);if(v&&typeof v==='object'&&!Array.isArray(v))return v}catch{}
  refuse(400,'bad json')
 }
-const nickOf=v=>typeof v==='string'&&NICK.test(v)?v:refuse(400,'Ник: 3–20 символов, буквы, цифры, _ и -')
+const nameOk=(v,min,max)=>typeof v==='string'&&v.length>=min&&v.length<=max&&NAME.test(v)
+const newLoginOf=v=>nameOk(v,LOGIN_MIN,LOGIN_MAX)?v:refuse(400,'Логин: '+LOGIN_MIN+'–'+LOGIN_MAX+' символов, буквы, цифры, _ и -')
+const loginOf=v=>nameOk(v,LOGIN_OLD_MIN,LOGIN_MAX)?v:refuse(401,'Неверный логин или пароль')
+// Names that pretend to be the site or its staff, also written with look-alike letters and digits.
+const RESERVED_PART=['owner','admin','moder','support','official','staff','security','claude','chatgpt','openai','anthropic',
+ 'cloudflare','vladelec','vladelets','podderzhka','sistema']
+const RESERVED_WHOLE=['root','system','chess','genesis','server','null','undefined','bot','robot','help','service','team']
+const LOOK={'0':'o','1':'l','3':'e','4':'a','5':'s','7':'t','8':'b','а':'a','в':'v','е':'e','ё':'e','к':'k','м':'m','н':'n','о':'o',
+ 'р':'r','с':'s','т':'t','у':'u','х':'h','и':'i','й':'i','д':'d','л':'l','п':'p','з':'z','ж':'zh','г':'g','б':'b','ф':'f',
+ 'ц':'c','ч':'ch','ш':'sh','щ':'sh','ы':'y','э':'e','ю':'yu','я':'ya','ь':'','ъ':''}
+export function reserved(nick){
+ const plain=[...nick.toLowerCase()].map(c=>LOOK[c]??c).join('').replace(/[_-]/g,'')
+ return RESERVED_PART.some(w=>plain.includes(w))||RESERVED_WHOLE.includes(plain)||/^(админ|модер|владел|поддерж)/.test(nick.toLowerCase())
+}
 const keyOf=v=>typeof v==='string'&&KEY.test(v)?v:refuse(400,'bad key')
 const codeOf=v=>typeof v==='string'&&/^[0-9]{6}$|^[a-z0-9]{10}$/.test(v)?v:null
 
@@ -199,34 +217,42 @@ async function user(ctx,required=true){
  if(!row&&required)refuse(401,'Нужно войти')
  return row||null
 }
-const view=u=>({nick:u.nick,role:u.role,totp:!!u.totp})
+const view=u=>({id:u.public_id,login:u.login,nick:u.nick||null,role:u.role,totp:!!u.totp})
+// A random 8-digit id nobody has yet.
+async function freeId(ctx){
+ for(let i=0;i<8;i++){
+  const id=10000000+(new Uint32Array(random(4).buffer)[0]%90000000)
+  if(!(await ctx.db.prepare('SELECT 1 FROM users WHERE public_id=?').bind(id).first()))return id
+ }
+ refuse(503,'Попробуйте ещё раз')
+}
 
 // ---------------------------------------------------------------- accounts
 
 async function register(ctx){
  await guard(ctx,'register',10)
- const b=await body(ctx,MAX_ACCOUNT_BODY),nick=nickOf(b.nick),key=keyOf(b.key)
+ const b=await body(ctx,MAX_ACCOUNT_BODY),login=newLoginOf(b.login),key=keyOf(b.key)
  await captcha(ctx,b.captcha)
- const taken=await ctx.db.prepare('SELECT id FROM users WHERE nick_key=?').bind(nick.toLowerCase()).first()
- if(taken)refuse(409,'Этот ник уже занят')
+ const taken=await ctx.db.prepare('SELECT id FROM users WHERE login_key=?').bind(login.toLowerCase()).first()
+ if(taken)refuse(409,'Этот логин уже занят')
  if(await overLimit(ctx,'register:all',REGISTER_PER_DAY,DAY))refuse(429,'Регистрация на сегодня закрыта, попробуйте завтра')
- const salt=hex(random(16))
- const r=await ctx.db.prepare('INSERT INTO users(nick,nick_key,hash,salt,created_at) VALUES(?,?,?,?,?)')
-  .bind(nick,nick.toLowerCase(),await passwordHash(ctx.env,salt,key),salt,ctx.now).run()
+ const salt=hex(random(16)),publicId=await freeId(ctx)
+ const r=await ctx.db.prepare('INSERT INTO users(login,login_key,public_id,hash,salt,created_at) VALUES(?,?,?,?,?,?)')
+  .bind(login,login.toLowerCase(),publicId,await passwordHash(ctx.env,salt,key),salt,ctx.now).run()
  const id=r.meta?.last_row_id
- return answer(200,{nick,role:'user',totp:false},{'Set-Cookie':await startSession(ctx,id)})
+ return answer(200,{id:publicId,login,nick:null,role:'user',totp:false},{'Set-Cookie':await startSession(ctx,id)})
 }
 
 async function login(ctx){
  await guard(ctx,'login',20)
- const b=await body(ctx,MAX_ACCOUNT_BODY),nick=nickOf(b.nick),key=keyOf(b.key)
- const u=await ctx.db.prepare('SELECT * FROM users WHERE nick_key=?').bind(nick.toLowerCase()).first()
- // The same work for an unknown nick: the answer time does not tell which nicks exist.
+ const b=await body(ctx,MAX_ACCOUNT_BODY),login=loginOf(b.login),key=keyOf(b.key)
+ const u=await ctx.db.prepare('SELECT * FROM users WHERE login_key=?').bind(login.toLowerCase()).first()
+ // The same work for an unknown login: the answer time does not tell which logins exist.
  const hash=await passwordHash(ctx.env,u?.salt||'0'.repeat(32),key)
  if(u&&u.locked_until>ctx.now)refuse(429,'Слишком много неверных попыток, подождите 15 минут')
  if(!u||!same(hash,u.hash)){
   if(u)await failed(ctx,u)
-  refuse(401,'Неверный ник или пароль')
+  refuse(401,'Неверный логин или пароль')
  }
  if(u.totp){
   const code=codeOf(b.code)
@@ -259,7 +285,7 @@ async function logout(ctx){
 
 async function me(ctx){
  const u=await user(ctx,false)
- return u?answer(200,view(u)):answer(200,{nick:null})
+ return u?answer(200,view(u)):answer(200,{login:null})
 }
 
 async function changePassword(ctx){
@@ -273,13 +299,39 @@ async function changePassword(ctx){
  return answer(200,view(u),{'Set-Cookie':await startSession(ctx,u.id)})
 }
 
+// The public nick: unique, 5–20, no reserved words; the owner: any free nick of 1–20 letters.
+async function changeNick(ctx){
+ await guard(ctx,'nick',20)
+ const u=await user(ctx),b=await body(ctx,MAX_ACCOUNT_BODY),owner=u.role==='owner'
+ const nick=b.nick
+ if(!nameOk(nick,owner?1:NICK_MIN,NICK_MAX))refuse(400,'Ник: '+(owner?1:NICK_MIN)+'–'+NICK_MAX+' символов, буквы, цифры, _ и -')
+ if(!owner&&reserved(nick))refuse(400,'Этот ник нельзя занять')
+ const other=await ctx.db.prepare('SELECT id FROM users WHERE nick_key=? AND id<>?').bind(nick.toLowerCase(),u.id).first()
+ if(other)refuse(409,'Этот ник уже занят')
+ try{await ctx.db.prepare('UPDATE users SET nick=?, nick_key=? WHERE id=?').bind(nick,nick.toLowerCase(),u.id).run()}
+ catch{refuse(409,'Этот ник уже занят')}
+ return answer(200,view({...u,nick}))
+}
+// Only the owner changes his id: any free number of 1–8 digits.
+async function changeId(ctx){
+ await guard(ctx,'nick',20)
+ const u=await user(ctx),b=await body(ctx,MAX_ACCOUNT_BODY)
+ if(u.role!=='owner')refuse(403,'id выдаёт система, его не изменить')
+ const id=b.id
+ if(!Number.isInteger(id)||id<1||id>99999999)refuse(400,'id: число от 1 до 99999999')
+ if(await ctx.db.prepare('SELECT 1 FROM users WHERE public_id=? AND id<>?').bind(id,u.id).first())refuse(409,'Этот id уже занят')
+ try{await ctx.db.prepare('UPDATE users SET public_id=? WHERE id=?').bind(id,u.id).run()}
+ catch{refuse(409,'Этот id уже занят')}
+ return answer(200,view({...u,public_id:id}))
+}
+
 async function totpStart(ctx){
  const u=await user(ctx)
  if(u.totp)refuse(409,'Коды уже включены')
  const secret=random(20)
  await ctx.db.prepare('UPDATE users SET totp_pending=? WHERE id=?').bind(await seal(ctx.env,secret),u.id).run()
  const key=base32(secret)
- return answer(200,{secret:key,uri:'otpauth://totp/Chess:'+encodeURIComponent(u.nick)+'?secret='+key+'&issuer=Chess&digits=6&period=30'})
+ return answer(200,{secret:key,uri:'otpauth://totp/Chess:'+encodeURIComponent(u.login)+'?secret='+key+'&issuer=Chess&digits=6&period=30'})
 }
 async function totpEnable(ctx){
  await guard(ctx,'totp',20)

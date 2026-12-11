@@ -1,7 +1,7 @@
 // End-to-end check in a real browser against a running server:
 //   target/release/chess-server &   then   node tests/e2e.cjs
 // or against the static site without our server (everything runs in the browser):
-//   scripts/build-site.sh; CHESS_TEST_OWNER=Владелец node tests/static-server.cjs dist/site/public 3211 &
+//   scripts/build-site.sh; CHESS_TEST_OWNER=Владелец_1 node tests/static-server.cjs dist/site/public 3211 &
 //   CHESS_URL=http://127.0.0.1:3211 CHESS_STATIC=1 node tests/e2e.cjs
 // Fails on any page error or console error, including CSP violations.
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os')
@@ -33,10 +33,10 @@ const local=!!process.env.CHESS_STATIC
   await page.goto(base+'/')
   // Static site (as on Cloudflare): without an account only login and registration are shown.
   if(local){
-   await page.waitForSelector('#gate #acc-new-nick')
+   await page.waitForSelector('#gate #acc-new-login')
    assert(await page.locator('header').isHidden())
    await page.screenshot({path:path.join(shots,'chess-gate.png'),fullPage:true})
-   await page.fill('#acc-new-nick','Игрок');await page.fill('#acc-new-pass','пароль-игрока');await page.fill('#acc-new-pass2','пароль-игрока')
+   await page.fill('#acc-new-login','Игрок_1');await page.fill('#acc-new-pass','пароль-игрока');await page.fill('#acc-new-pass2','пароль-игрока')
    await page.click('#gate [data-x="register"]')
   }
   await page.waitForSelector('nav [data-a="playmenu"]')
@@ -81,7 +81,7 @@ const local=!!process.env.CHESS_STATIC
    await page.waitForSelector('text=Evolution Core — только для владельца')
    const refused=await page.evaluate(async()=>(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status)
    assert.equal(refused,403)
-   await page.evaluate(()=>Account.register('Владелец','пароль-владельца'))
+   await page.evaluate(()=>Account.register('Владелец_1','пароль-владельца'))
    assert.equal((await page.evaluate(()=>Account.me())).role,'owner')
    await page.click('nav [data-a="home"]')
   }
@@ -202,8 +202,8 @@ const local=!!process.env.CHESS_STATIC
    const other=await browser.newPage()
    other.on('pageerror',e=>errors.push('other pageerror: '+e.message))
    await other.goto(base+'/')
-   await other.waitForSelector('#gate #acc-nick')
-   await other.evaluate(()=>Account.login('Владелец','пароль-владельца'))
+   await other.waitForSelector('#gate #acc-login')
+   await other.evaluate(()=>Account.login('Владелец_1','пароль-владельца'))
    await other.waitForSelector('nav [data-a="core"]')
    await other.click('nav [data-a="core"]')
    await other.waitForSelector('[data-x="cloudtake"]')
@@ -220,7 +220,7 @@ const local=!!process.env.CHESS_STATIC
   // with our own server there are no accounts.
   await page.click('nav [data-a="account"]')
   // Logging out closes the site again.
-  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-new-nick');assert(await page.locator('header').isHidden())}
+  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-new-login');assert(await page.locator('header').isHidden())}
   if(!local){
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
@@ -229,12 +229,19 @@ const local=!!process.env.CHESS_STATIC
    const fromBase32=t=>{let bits='';for(const c of t.replace(/\s/g,''))bits+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')
     return Uint8Array.from({length:Math.floor(bits.length/8)},(_,i)=>parseInt(bits.slice(i*8,i*8+8),2))}
    const msg=()=>page.innerText('#acc-msg')
-   await page.waitForSelector('#acc-new-nick')
-   await page.fill('#acc-new-nick','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
+   await page.waitForSelector('#acc-new-login')
+   await page.fill('#acc-new-login','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
    await page.click('[data-x="register"]');assert.equal(await msg(),'Пароли не совпадают')
    await page.fill('#acc-new-pass2','пароль-123');await page.click('[data-x="register"]')
    await page.click('nav [data-a="account"]')
    await page.waitForSelector('text=Вы вошли: Тестер')
+   // The public nick: reserved words are refused, a free one is kept; the login stays the same.
+   await page.fill('#acc-nick','admin_ch');await page.click('[data-x="nick"]')
+   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Этот ник нельзя занять')
+   await page.fill('#acc-nick','Слон_42');await page.click('[data-x="nick"]')
+   await page.waitForSelector('text=Ваш ник: Слон_42')
+   assert.match(await page.innerText('.account-who'),/Вы вошли: Слон_42 · id \d{8}$/)
+   assert.equal(await page.locator('#acc-id').count(),0,'only the owner changes the id')
    // Codes from the app: the key on screen, a code made from it, recovery codes shown once.
    await page.click('[data-x="totpstart"]');await page.waitForSelector('#acc-on-code')
    const secret=fromBase32(await page.innerText('.account-codes'))
@@ -245,20 +252,20 @@ const local=!!process.env.CHESS_STATIC
    const [file]=await Promise.all([page.waitForEvent('download'),page.click('[data-x="codesfile"]')])
    assert.equal(file.suggestedFilename(),'chess-recovery-codes.txt')
    const saved=require('node:fs').readFileSync(await file.path(),'utf8')
-   assert(codes.every(c=>saved.includes(c))&&saved.includes('Тестер'))
+   assert(codes.every(c=>saved.includes(c))&&saved.includes('Логин: Тестер'))
    await page.click('[data-x="recoverydone"]');await page.waitForSelector('[data-x="totpoff"]')
-   await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-nick')
+   await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-login')
    // Login: wrong password, then the right one asks for the code.
-   await page.fill('#acc-nick','тестер');await page.fill('#acc-pass','не тот пароль');await page.click('[data-x="login"]')
-   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Неверный ник или пароль')
+   await page.fill('#acc-login','тестер');await page.fill('#acc-pass','не тот пароль');await page.click('[data-x="login"]')
+   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Неверный логин или пароль')
    await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
    await page.waitForSelector('#acc-code:visible')
    await page.fill('#acc-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="login"]')
    await page.click('nav [data-a="account"]')
-   await page.waitForSelector('text=Вы вошли: Тестер')
+   await page.waitForSelector('text=Вы вошли: Слон_42')
    // The session is a cookie the page cannot read; it survives a reload.
    assert.equal(await page.evaluate(()=>document.cookie),'')
-   await page.reload();await page.click('nav [data-a="account"]');await page.waitForSelector('text=Вы вошли: Тестер')
+   await page.reload();await page.click('nav [data-a="account"]');await page.waitForSelector('text=Вы вошли: Слон_42')
    // Not the owner: the cloud lab is closed, Evolution Core cannot start, Sandbox works.
    assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
    assert.deepEqual(await page.evaluate(async()=>[(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status,(await Backend.request('/api/sandbox')).status]),[403,200])

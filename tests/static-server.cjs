@@ -1,7 +1,7 @@
 // A plain static file server for tests, like static hosting (Cloudflare): serves a folder,
 // adds the headers from its _headers file (only the "/*" block), 404 for anything else.
 // /api/account/* and /api/cloud/* go to the accounts Worker (cloud/worker.mjs) on a D1 stand-in in memory,
-// as on Cloudflare. CHESS_TEST_OWNER=<nick>: that nick becomes the owner when it registers (only here; on the
+// as on Cloudflare. CHESS_TEST_OWNER=<login>: that login becomes the owner when it registers (only here; on the
 // site the owner is set by .github/workflows/owner.yml).
 //   node tests/static-server.cjs dist/site/public 3211
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
@@ -19,8 +19,8 @@ const {d1}=require('./d1.cjs')
 const cloud={DB:d1(),PEPPER:require('node:crypto').randomBytes(32).toString('hex')}
 const owner=process.env.CHESS_TEST_OWNER
 if(owner){
- if(!/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/.test(owner))throw new Error('CHESS_TEST_OWNER: a nick')
- cloud.DB.raw.exec("CREATE TRIGGER test_owner AFTER INSERT ON users WHEN NEW.nick_key='"+owner.toLowerCase()+"' BEGIN UPDATE users SET role='owner' WHERE id=NEW.id; END")
+ if(!/^[A-Za-z0-9А-Яа-яЁё_-]{3,20}$/.test(owner))throw new Error('CHESS_TEST_OWNER: a login')
+ cloud.DB.raw.exec("CREATE TRIGGER test_owner AFTER INSERT ON users WHEN NEW.login_key='"+owner.toLowerCase()+"' BEGIN UPDATE users SET role='owner' WHERE id=NEW.id; END")
 }
 
 let worker=null

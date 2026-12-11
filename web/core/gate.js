@@ -30,13 +30,13 @@ const Gate=(()=>{
    try{who=await Account.me()}catch(e){failed=e}
    // 404: this hosting has no accounts at all (not the site on Cloudflare).
    if(failed&&(failed.status===404||failed.status===0&&/только на сайте/.test(failed.message)))return open()
-   who?.nick?open():close()
+   who?.login?open():close()
   }finally{
    ready=true
    document.body.classList.remove('gating')
   }
  }
- document.addEventListener('chess-account',e=>{if(!ready)return;e.detail?.nick?open():close()})
+ document.addEventListener('chess-account',e=>{if(!ready)return;e.detail?.login?open():close()})
  check()
  return {get closed(){return closed}}
 })()

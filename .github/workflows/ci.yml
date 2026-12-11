@@ -46,7 +46,7 @@ jobs:
       - name: Browser test of the static site (no server, as on Cloudflare)
         run: |
           scripts/build-site.sh
-          CHESS_TEST_OWNER=Владелец node tests/static-server.cjs dist/site/public 3211 &
+          CHESS_TEST_OWNER=Владелец_1 node tests/static-server.cjs dist/site/public 3211 &
           static=$!
           trap 'kill "$static" || true' EXIT
           curl --retry 10 --retry-connrefused --fail --silent --output /dev/null http://127.0.0.1:3211/

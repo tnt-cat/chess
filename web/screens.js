@@ -11,17 +11,17 @@ const Screens=(()=>{
  const screens={}
 
  // ---------- Board (click to move) ----------
- function boardHtml(chess,{flipped,selected,last,hints,marks={}}){
+ function boardHtml(chess,{flipped,selected,last,hints,marks={},focusSquare,dragOrigins}){
   let html=''
   const legal=selected?chess.moves({square:selected,verbose:true}):[]
   for(let i=0;i<64;i++){
    const n=flipped?63-i:i,f=n%8,r=8-Math.floor(n/8),s='abcdefgh'[f]+r,p=chess.get(s)
    const cls=['sq',(f+r)%2?'d':'',last&&[last.from,last.to].includes(s)?'last':'',selected===s?'sel':'',
     hints&&legal.some(m=>m.to===s)?'hint':'',marks[s]||'',p?.type==='k'&&p.color===chess.turn()&&chess.inCheck()?'check':''].join(' ')
-   html+='<button type="button" class="'+cls+'" data-sq="'+s+'" aria-label="'+s+(p?' '+(p.color==='w'?'белый':'чёрный')+' '+PIECE_NAMES[p.type]:'')+'">'+
-    (p?ctx.piece(p.type,p.color):'')+(i%8===0?'<i>'+r+'</i>':'')+(i>=56?'<u>'+s[0]+'</u>':'')+'</button>'
+   html+='<button type="button" class="'+cls+'" data-sq="'+s+'"'+(focusSquare?' tabindex="'+(focusSquare===s?0:-1)+'"':'')+(dragOrigins?.has(s)?' draggable="true"':'')+' aria-label="'+s+(p?' '+(p.color==='w'?'белый':'чёрный')+' '+PIECE_NAMES[p.type]:'')+'">'+
+    (p?(ctx?.piece||piece)(p.type,p.color):'')+(i%8===0?'<i>'+r+'</i>':'')+(i>=56?'<u>'+s[0]+'</u>':'')+'</button>'
   }
-  return '<div class="miniboard" role="grid" aria-label="Шахматная доска">'+html+'</div>'
+  return '<div class="miniboard" role="'+(focusSquare?'group':'grid')+'" aria-label="Шахматная доска">'+html+'</div>'
  }
  const uciOf=m=>m.from+m.to+(m.promotion||'')
  const play=(chess,uci)=>chess.move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]})
@@ -161,7 +161,7 @@ const Screens=(()=>{
  }
 
  // ---------- Account (core/account.js, docs/api/accounts.md) ----------
- const ACC={busy:false,setup:null,recovery:null,captchaKey:null,captcha:'',widget:null}
+ const ACC={mode:'login',busy:false,setup:null,recovery:null,captchaKey:null,captcha:'',widget:null}
  // Cloudflare Turnstile («я не робот»): its script is loaded only here, only when the site has a key.
  let turnstile=null
  function loadTurnstile(){
@@ -200,16 +200,166 @@ const Screens=(()=>{
  function accountMsg(text,ok){const m=root?.querySelector('#acc-msg');if(m){m.textContent=text;m.className=ok?'note':'error'}}
  // Inside the gate (core/gate.js) the screen is the site's front door.
  const accountHead=()=>'<div class="screen-head"><h1>'+(root?.id==='gate'?'Chess':'Аккаунт')+'</h1></div>'
+
+ const ENTRY_ARROWS={ArrowLeft:-1,ArrowRight:1,ArrowUp:-8,ArrowDown:8}
+ let entryGame=null
+ function entranceBoard(){
+  return '<section class="entry-visual" aria-label="Доска для игры без аккаунта"><div class="entry-brand"><strong>Chess</strong></div>'+
+   '<div class="entry-board-wrap"><div class="entry-board"></div><div class="entry-board-actions"><span role="status" class="entry-turn"></span>'+
+   b('entryreset','Сбросить','entry-reset')+'</div><div class="entry-promotions"></div></div></section>'
+ }
+ function renderEntryBoard(focus){
+  const board=root?.querySelector('.entry-board')
+  if(!board||!entryGame)return
+  const {chess,selected,last,focusSquare,promotion}=entryGame
+  const dragOrigins=chess&&!chess.isGameOver()?new Set(chess.moves({verbose:true}).map(move=>move.from)):null
+  board.innerHTML=chess?boardHtml(chess,{selected,last,hints:true,focusSquare,dragOrigins}):'<div class="miniboard empty"></div>'
+  const turn=root.querySelector('.entry-turn')
+  if(chess)turn.dataset.side=chess.turn()
+  turn.textContent=!chess?(entryGame.failed?'Доска недоступна':'Загрузка доски…'):chess.isCheckmate()?'Мат':chess.isDraw()?'Ничья':
+   promotion.length?'Выберите фигуру':(chess.turn()==='w'?'Ход белых':'Ход чёрных')+(chess.inCheck()?' · Шах':'')
+  const controls=root.querySelector('.entry-promotions')
+  controls.innerHTML=promotion.map(move=>b('entrypromote-'+move.promotion,piece(move.promotion,chess.turn()),'option','aria-label="'+PIECE_NAMES[move.promotion]+'"')).join('')
+  root.querySelector('.entry-reset').disabled=!last
+  if(focus){
+   if(promotion.length)controls.querySelector('button')?.focus({preventScroll:true})
+   else board.querySelector('[data-sq="'+focusSquare+'"]')?.focus({preventScroll:true})
+  }
+ }
+ function bindEntryBoard(visual){
+  const board=visual.querySelector('.entry-board')
+  let dragFrom=null
+  const clearDrag=()=>{
+   dragFrom=null
+   board.querySelectorAll('.drag-origin,.drop-target').forEach(square=>square.classList.remove('drag-origin','drop-target'))
+  }
+  board.addEventListener('dragstart',event=>{
+   const square=event.target.closest('[draggable=true][data-sq]')
+   if(!square||!event.dataTransfer)return
+   dragFrom=square.dataset.sq
+   event.dataTransfer.setData('text/plain',dragFrom);event.dataTransfer.effectAllowed='move'
+   square.classList.add('drag-origin')
+   for(const move of entryGame.chess.moves({square:dragFrom,verbose:true})){
+    board.querySelector('[data-sq="'+move.to+'"]')?.classList.add('drop-target')
+   }
+  })
+  board.addEventListener('dragover',event=>{
+   if(!dragFrom||!event.target.closest('.drop-target'))return
+   event.preventDefault()
+   if(event.dataTransfer)event.dataTransfer.dropEffect='move'
+  })
+  board.addEventListener('drop',event=>{
+   const target=event.target.closest('.drop-target')
+   if(!dragFrom||!target)return
+   event.preventDefault()
+   entryGame.selected=dragFrom;clearDrag();entrySquare(target.dataset.sq)
+  })
+  board.addEventListener('dragend',clearDrag)
+  visual.addEventListener('keydown',event=>{
+   const square=event.target.closest('[data-sq]'),step=ENTRY_ARROWS[event.key]
+   if(!square||!step)return
+   const squares=[...visual.querySelectorAll('[data-sq]')],index=squares.indexOf(square)
+   const next=index+step
+   event.preventDefault()
+   if(!squares[next]||Math.abs(step)===1&&(index>>3)!==(next>>3))return
+   square.tabIndex=-1;squares[next].tabIndex=0
+   entryGame.focusSquare=squares[next].dataset.sq;squares[next].focus()
+  })
+  if(entryGame){renderEntryBoard();return}
+  const game=entryGame={chess:null,selected:'',last:null,focusSquare:'e2',promotion:[],failed:false}
+  renderEntryBoard()
+  ChessCore.init(new URL('core/chess_core.wasm',document.baseURI)).then(()=>{
+   if(entryGame!==game)return
+   game.chess=new ChessCore.Chess();renderEntryBoard()
+  }).catch(()=>{if(entryGame===game){game.failed=true;renderEntryBoard()}})
+ }
+ function entryMove(move){
+  entryGame.last=entryGame.chess.move(move)
+  entryGame.selected='';entryGame.promotion=[];renderEntryBoard(true)
+ }
+ function entrySquare(square){
+  const game=entryGame
+  if(!game?.chess||game.chess.isGameOver())return
+  const {chess,selected}=game,man=chess.get(square)
+  game.focusSquare=square
+  const moves=selected?chess.moves({square:selected,verbose:true}).filter(move=>move.to===square):[]
+  game.promotion=[]
+  if(moves.length===1)return entryMove(moves[0])
+  if(moves.length)game.promotion=moves
+  else game.selected=man?.color===chess.turn()&&selected!==square?square:''
+  renderEntryBoard(true)
+ }
+ const entryShakes=new WeakMap()
+ function shakeEntry(element){
+  if(!element||!element.animate||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return
+  entryShakes.get(element)?.cancel()
+  entryShakes.set(element,element.animate([
+   {transform:'translateX(0)'},{transform:'translateX(-4px)'},{transform:'translateX(3px)'},
+   {transform:'translateX(-2px)'},{transform:'translateX(0)'}
+  ],{duration:230,easing:'ease-out'}))
+ }
+ function updateEntryPassword(form){
+  const input=form.querySelector('#acc-new-pass'),note=form.querySelector('#entry-pass-note')
+  const short=input.value.length>0&&input.value.length<Account.MIN_PASSWORD
+  const message=short?'Минимум '+Account.MIN_PASSWORD+' символов.':''
+  if(short&&!note.textContent)shakeEntry(input)
+  if(note.textContent!==message)note.textContent=message
+  input.setCustomValidity(message)
+  input.setAttribute('aria-invalid',String(short))
+  return short
+ }
+ function accountEntry(){
+  const register=ACC.mode==='register',gate=root.id==='gate'
+  const direction=register?'login':'register',mode=register?'register':'login'
+  const nickAttrs='required autocapitalize="none" spellcheck="false"'
+  const signIn=field('acc-nick','Ник','text','username',nickAttrs)+field('acc-pass','Пароль','password','current-password','required')+
+   '<div id="acc-code-box" hidden>'+field('acc-code','Код из приложения или восстановления','text','one-time-code')+'</div>'
+  const signUp=field('acc-new-nick','Ник','text','username',nickAttrs+' minlength="3"')+
+   field('acc-new-pass','Пароль','password','new-password','required minlength="'+Account.MIN_PASSWORD+'" aria-describedby="entry-pass-note"')+
+   '<small class="entry-field-note" id="entry-pass-note" aria-live="polite"></small>'+
+   field('acc-new-pass2','Повторите пароль','password','new-password','required')+
+   (ACC.captchaKey?'<div id="acc-captcha" class="entry-captcha"></div>':'')
+  const title=register?'Регистрация':'Вход'
+  return '<div class="screen account account-entry'+(gate?' account-front-door':'')+' account-entry-'+mode+'">'+
+   '<section class="entry-panel" aria-labelledby="entry-title"><div class="entry-heading"><h1 id="entry-title">'+title+'</h1></div>'+
+   '<form class="entry-form" data-account-form="'+mode+'">'+(register?signUp:signIn)+
+   '<button type="submit" class="primary entry-submit" data-x="'+mode+'">'+(register?'Создать аккаунт':'Войти')+'</button></form>'+
+   '<p id="acc-msg" class="entry-status" role="status"></p>'+
+   '<div class="entry-switch"><span>'+(register?'Уже есть аккаунт?':'Впервые в Chess?')+'</span>'+
+   b('authview-'+direction,register?'Войти':'Зарегистрироваться','entry-link')+'</div></section>'+(gate?entranceBoard():'')+'</div>'
+ }
+ function removeCaptcha(){
+  if(ACC.widget!==null)try{window.turnstile?.remove(ACC.widget)}catch{}
+  ACC.widget=null
+  ACC.captcha=''
+ }
  function drawAccount(){
   if(current!=='account'||!root)return
   const who=Account.known()
-  let html='<div class="screen account">'+accountHead()
   if(!who?.nick){
-   html+='<div class="account-cards"><div class="card"><h2>Вход</h2>'+field('acc-nick','Ник','text','username')+field('acc-pass','Пароль','password','current-password')+
-    '<div id="acc-code-box" hidden>'+field('acc-code','Код из приложения','text','one-time-code','inputmode="numeric"')+'</div>'+b('login','Войти','primary')+'</div>'+
-    '<div class="card"><h2>Регистрация</h2>'+field('acc-new-nick','Ник','text','username')+field('acc-new-pass','Пароль','password','new-password')+
-    field('acc-new-pass2','Пароль ещё раз','password','new-password')+(ACC.captchaKey?'<div id="acc-captcha"></div>':'')+b('register','Создать аккаунт','primary')+'</div></div>'
-  }else{
+   root.innerHTML=accountEntry()
+   const visual=root.querySelector('.entry-visual')
+   if(visual)bindEntryBoard(visual)
+   const form=root.querySelector('.entry-form')
+   form.addEventListener('invalid',event=>{
+    if(event.target.id==='acc-new-pass')updateEntryPassword(form)
+    shakeEntry(event.target)
+   },true)
+   if(ACC.mode==='register'){
+    const input=form.querySelector('#acc-new-pass')
+    input.addEventListener('input',()=>updateEntryPassword(form))
+    form.addEventListener('input',event=>{
+     if(event.target.id!=='acc-new-pass'&&event.target.id!=='acc-new-pass2')return
+     const confirmation=form.querySelector('#acc-new-pass2')
+     if(confirmation.getAttribute('aria-invalid')!=='true')return
+     confirmation.removeAttribute('aria-invalid');accountMsg('',true)
+    })
+    showCaptcha()
+   }
+   return
+  }
+  let html='<div class="screen account">'+accountHead()
+  {
    html+='<p class="account-who">Вы вошли: <b>'+esc(who.nick)+'</b>'+(who.role==='owner'?' · владелец':'')+'</p><div class="account-cards"><div class="card"><h2>Коды из приложения</h2>'
    if(ACC.recovery)html+='<p>Коды восстановления. Сохраните — больше не покажутся:</p><pre class="account-codes">'+ACC.recovery.map(esc).join('\n')+'</pre>'+b('codesfile','Скачать файлом','option')+b('recoverydone','Сохранил','primary')
    else if(who.totp)html+='<p>Включены.</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
@@ -220,7 +370,6 @@ const Screens=(()=>{
     field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','option')+'</div></div>'+b('logout','Выйти','option')
   }
   root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
-  if(!who?.nick)showCaptcha()
  }
  // Runs one request; the screen is redrawn on success, on failure the typed fields stay.
  async function accountDo(fn,done){
@@ -234,21 +383,43 @@ const Screens=(()=>{
    if(ACC.captchaKey)resetCaptcha()
    if(e.need==='totp'){const box=root?.querySelector('#acc-code-box');if(box){box.hidden=false;root.querySelector('#acc-code').focus()}}
    accountMsg(e.message,false)
+   if(e.need!=='totp')shakeEntry(root?.querySelector('.entry-status'))
   }
  }
  screens.account={
   async open(){
-   ACC.setup=null;ACC.recovery=null;ACC.busy=false;ACC.widget=null
+   ACC.mode='login';ACC.setup=null;ACC.recovery=null;ACC.busy=false;removeCaptcha()
    try{await Account.me();ACC.captchaKey=(await Account.config().catch(()=>({}))).captcha||null}
    catch(e){if(current==='account')root.innerHTML='<div class="screen account">'+accountHead()+'<p class="error">'+esc(e.message)+'</p></div>';return}
    drawAccount()
   },
-  leave(){ACC.setup=null;ACC.recovery=null;if(ACC.widget!==null)try{window.turnstile?.remove(ACC.widget)}catch{};ACC.widget=null},
-  click(x){
+  leave(){ACC.setup=null;ACC.recovery=null;entryGame=null;removeCaptcha()},
+  click(x,v){
    switch(x){
+    case 'authview':
+     if(ACC.busy||Account.known()?.nick||(v!=='login'&&v!=='register'))return
+     removeCaptcha();ACC.mode=v;drawAccount()
+     root.querySelector(v==='register'?'#acc-new-nick':'#acc-nick')?.focus();return
+    case 'sq':return entrySquare(v)
+    case 'entrypromote':{
+     const move=entryGame?.promotion.find(move=>move.promotion===v)
+     if(move)entryMove(move);return
+    }
+    case 'entryreset':
+     if(!entryGame?.chess)return
+     entryGame.chess.load(ChessCore.DEFAULT_POSITION)
+     Object.assign(entryGame,{selected:'',last:null,focusSquare:'e2',promotion:[]})
+     return renderEntryBoard(true)
     case 'login':return accountDo(()=>Account.login(val('acc-nick').trim(),val('acc-pass'),val('acc-code')))
     case 'register':
-     if(val('acc-new-pass')!==val('acc-new-pass2'))return accountMsg('Пароли не совпадают',false)
+     if(updateEntryPassword(root.querySelector('.entry-form'))){
+      const input=root.querySelector('#acc-new-pass');input.focus();shakeEntry(input);return
+     }
+     if(val('acc-new-pass')!==val('acc-new-pass2')){
+      const confirmation=root.querySelector('#acc-new-pass2')
+      confirmation.setAttribute('aria-invalid','true');confirmation.focus();shakeEntry(confirmation)
+      return accountMsg('Пароли не совпадают',false)
+     }
      if(ACC.captchaKey&&!ACC.captcha)return accountMsg('Пройдите проверку «я не робот»',false)
      return accountDo(()=>Account.register(val('acc-new-nick').trim(),val('acc-new-pass'),ACC.captcha))
     case 'logout':return accountDo(()=>Account.logout())
@@ -275,10 +446,18 @@ const Screens=(()=>{
   if(!current||!root?.contains(e.target))return
   const sq=e.target.closest('[data-sq]')
   if(sq)return screens[current].click('sq',sq.dataset.sq)
-  const x=e.target.closest('[data-x]')?.dataset.x
+  const action=e.target.closest('[data-x]')
+  if(!action||action.matches('button[type=submit]')&&action.form?.hasAttribute('data-account-form'))return
+  const x=action.dataset.x
   if(!x)return
   const i=x.indexOf('-')
   screens[current].click(i<0?x:x.slice(0,i),i<0?'':x.slice(i+1))
+ })
+ document.addEventListener('submit',e=>{
+  if(current!=='account'||!root?.contains(e.target))return
+  const mode=e.target.dataset.accountForm
+  if(mode!=='login'&&mode!=='register')return
+  e.preventDefault();screens.account.click(mode)
  })
  document.addEventListener('change',e=>{if(current&&root?.contains(e.target))screens[current].change?.(e)})
  return {has:n=>n in screens,show,leave,register:(n,s)=>{screens[n]=s},_puzzle:()=>structuredClone({puzzle:P.puzzle,step:P.step,state:P.state}),_ui:{esc,b,demoMark,boardHtml,play,wait,get ctx(){return ctx},get root(){return root},get current(){return current}}}

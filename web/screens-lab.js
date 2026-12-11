@@ -149,7 +149,7 @@
  const tabIcons={"live":"network","generations":"history","bots":"robot","skills":"evo-tactic","titles":"win","hall":"evo-alpha","tree":"evo-recovery","time":"rapid","league":"evo-cross","control":"sliders-horizontal"}
  const C={hallSelection:null,hallPage:0,hallView:'titles',tab:'live',gen:null,genOpen:false,overview:null,tournament:null,generation:null,liveT:null,bots:null,bot:null,match:null,timer:null,error:'',busy:false,
   hall:null,tree:null,treeAll:false,history:null,cmp:null,cmpA:null,cmpB:null,jobs:null,message:'',power:null,powerError:'',
-  bracketNode:null,example:null,exampleNames:null,showExample:false}
+  bracketNode:null,route:null,example:null,exampleNames:null,showExample:false}
  // Data of the history tabs, loaded when the tab opens.
  async function loadTab(){
   if(C.overview?.demo)return
@@ -206,7 +206,7 @@
    C.error='';C.message=''
    try{
     switch(x){
-     case 'tab':C.tab=v;C.bot=null;C.match=null;C.bracketNode=null;C.genOpen=false;C.message='';resetReplay();await loadTab();break
+     case 'tab':C.tab=v;C.bot=null;C.match=null;C.bracketNode=null;C.route=null;C.genOpen=false;C.message='';resetReplay();await loadTab();break
      case 'treeall':C.treeAll=!C.treeAll;break
      case 'hallAlpha':
      case 'hallLegend':
@@ -238,9 +238,11 @@
       C.busy=true;drawCore()
       await Data.labStart(settings);C.gen=null;await loadCore();C.busy=false;C.message='Запущено';break
      }
-     case 'gen':C.gen=v;C.tab='generations';C.genOpen=true;C.match=null;C.bracketNode=null;resetReplay();await loadCore();break
+     case 'gen':C.gen=v;C.tab='generations';C.genOpen=true;C.match=null;C.bracketNode=null;C.route=null;resetReplay();await loadCore();break
      case 'gens':C.genOpen=false;break
-     case 'bracket':C.bracketNode=v;C.match=null;resetReplay();break
+     case 'route':C.route=C.route===v?null:v;C.bracketNode=null;C.match=null;resetReplay();break
+     case 'routeclose':C.route=null;break
+     case 'bracket':C.route=null;C.bracketNode=v;C.match=null;resetReplay();break
      case 'bracketDemo':{
       if(!C.example){
        const demo=await Data.tournament('T-G1')
@@ -249,9 +251,9 @@
        const found=await Promise.all((demo.participants||[]).map(async id=>[id,await Data.bot(id).catch(()=>null)]))
        C.exampleNames=Object.fromEntries(found.map(([id,bot])=>[id,bot?.label||bot?.name||id.replace(/^bot-/,'').toUpperCase()]))
       }
-      C.showExample=true;C.bracketNode='start-left';C.match=null;resetReplay();break
+      C.showExample=true;C.bracketNode='start-left';C.route=null;C.match=null;resetReplay();break
      }
-     case 'bracketLive':C.showExample=false;C.bracketNode=null;C.match=null;resetReplay();break
+     case 'bracketLive':C.showExample=false;C.bracketNode=null;C.route=null;C.match=null;resetReplay();break
      case 'match':C.match=C.match===v?null:v;resetReplay();break
      case 'game':return openReplay(v,drawCore,!!C.match&&!!C.bracketNode&&(C.tab==='live'||C.tab==='generations'))
      case 'bot':C.bot=await Data.bot(v);C.tab='bots';break
@@ -270,7 +272,9 @@
     }
    }catch(e){C.error=e.message;C.busy=false}
    drawCore();poll()
-   if(x==='bracket')ui.root.querySelector('.evo-detail')?.scrollIntoView({block:'nearest'})
+   if(x==='bracket'||x==='route'&&C.route){
+    ui.root.querySelector(x==='bracket'?'.evo-detail':'.evo-route-popover')?.scrollIntoView({block:'nearest'})
+   }
   }
  })
  // «G1-12 · ELARA»: number and name (label from the server; demo bots have only a name).
@@ -302,11 +306,27 @@
    '<label><input id="labLb3" type="checkbox"> Нижняя 3 (четвёртая жизнь)</label>'+
    b('start','Запустить поколение','primary',C.busy?'disabled':'')+'</div>'
  }
- function bracketHtml(t,g,live=false){
+ function bracketHtml(t,g,live=false,latest=null){
   const nodes=EvolutionBracket.project(t),selected=nodes.find(n=>n.id===C.bracketNode)
-  const bracketNames={START:'Старт',UB:'Apex · Высшая',LB1:'Рубеж',LB2:'Глубина',LB3:'Нижняя 3',FINAL:'Финал за Альфу',REC:'Recovery',CROSS:'Стыковые матчи'}
-  const nodeTitle=node=>node.id==='apex-middle'?'Apex · из Рубежа':bracketNames[node.code]+(node.side?' · '+EvolutionBracket.wingLabels[node.side]:'')
+  const bracketNames={START:'Старт',UB:'Apex · Высшая',LB1:'Рубеж',LB2:'Глубина',LB3:'Нижняя 3',FINAL:'Финал',REC:'Recovery'}
+  const paths=EvolutionBracket.transitions(t,nodes)
+  const route=paths.find(edge=>edge.id===C.route)
+  const nodeTitle=node=>node.id==='apex-middle'?'Apex · центр':(node.id==='lower2-middle'?node.label:bracketNames[node.code])+(node.side?' · '+EvolutionBracket.wingLabels[node.side]:'')
   const botName=id=>t?.demo?(C.exampleNames?.[id]||nameOf(id)):nameOf(id)
+  const edgeLabel=edge=>edge.fromNode.label+' → '+edge.toNode.label
+
+  const routeName=edge=>edge.kind==='win'?'Победа':'Поражение'
+  const arrows='<defs>'+['win','loss'].map(kind=>
+   '<marker id="evo-arrow-'+kind+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path class="arrow-'+kind+'" d="M1 1 9 5 1 9Z"/></marker>'
+  ).join('')+'</defs>'
+  const edges='<svg class="evo-routes" role="group" aria-label="Переходы между этапами" viewBox="0 0 1000 400" preserveAspectRatio="none">'+arrows+
+   paths.map(edge=>'<g class="route-'+edge.kind+'" data-x="route-'+edge.id+'" role="button" tabindex="0" aria-label="'+
+    esc(routeName(edge)+': '+edgeLabel(edge)+(edge.fromNode.side==='left'?' · слева':edge.fromNode.side==='right'?' · справа':''))+
+    '" aria-pressed="'+String(route===edge)+'"><path class="evo-route-line" marker-end="url(#evo-arrow-'+edge.kind+')" d="'+edge.path+'"/><path class="evo-route-hit" d="'+edge.path+'"/></g>').join('')+'</svg>'
+  const legend='<div class="evo-legend" aria-label="Обозначения переходов"><span class="route-win"><i aria-hidden="true"></i>Победа</span><span class="route-loss"><i aria-hidden="true"></i>Поражение</span></div>'
+  const routeDetails=route?'<section class="evo-route-popover route-'+route.kind+'" aria-label="Участники перехода"><div><h3>'+esc(edgeLabel(route))+
+   ' <small>'+routeName(route)+'</small></h3>'+b('routeclose','Закрыть','option')+'</div>'+
+   (route.bots.length?'<ul>'+route.bots.map(id=>'<li>'+esc(botName(id)||id)+'</li>').join('')+'</ul>':'<p>Переходов пока нет.</p>')+'</section>':''
   const total=node=>node.code==='REC'?(g?.recovery?.length||node.matches.length):node.matches.length
   const count=node=>node.code==='REC'?total(node):node.matches.filter(m=>m.status==='finished').length
   const nodeButton=node=>b('bracket-'+node.id,
@@ -318,18 +338,19 @@
   const stage=(t?.demo?'Демо':t?.generation||'')+(t?.champion?' · Альфа: '+botName(t.champion):'')
   return '<section class="evo-bracket" aria-label="Турнирная сетка"><div class="evo-heading"><div><h2>Турнирная сетка</h2>'+
    (stage?'<p>'+esc(stage)+'</p>':'')+'</div>'+
-   (live&&C.showExample?b('bracketLive','К текущему турниру','option'):live&&!t?b('bracketDemo','Показать демо','option'):'')+'</div>'+
-   '<div class="evo-bracket-scroll" tabindex="0" aria-label="Схема турнира"><div class="evo-stage">'+EvolutionBracket.routes+
+   '<div class="evo-heading-actions">'+(live&&latest?b('gen-'+latest.id,'Полные итоги '+esc(latest.id),'option'):'')+
+   (live&&C.showExample?b('bracketLive','К текущему турниру','option'):live&&!t?b('bracketDemo','Показать демо','option'):'')+'</div></div>'+
+   '<div class="evo-bracket-scroll" tabindex="0" aria-label="Схема турнира"><div class="evo-stage">'+edges+
    '<span class="evo-wing-label left">Левое крыло</span><span class="evo-wing-label right">Правое крыло</span>'+
-   nodes.filter(n=>n.x!=null).map(nodeButton).join('')+'</div></div>'+
+   nodes.filter(n=>n.x!=null).map(nodeButton).join('')+'</div></div>'+legend+routeDetails+
    (nodes.some(n=>n.code==='LB3')?'<div class="evo-extra">'+nodeButton(nodes.find(n=>n.code==='LB3'))+'</div>':'')+
    (selected?bracketMatches(selected,t,g,botName,nodeTitle(selected)):'')+'</section>'
  }
  function bracketMatches(node,t,g,botName,title){
-  const description=node.id==='apex-middle'?'Перекрёстные встречи из Рубежа.':node.code==='CROSS'?'Встречи верхней сетки между стартовыми крыльями.':node.id==='lower2-middle'?'Перекрёстные встречи Глубины.':catalog?.brackets.find(x=>x.code===node.code)?.description
+  const description=node.id==='lower2-middle'?'Победители выходят в центральный Рубеж, проигравшие переходят в Recovery.':node.id==='apex-middle'?'Победители выходят в финал, проигравшие переходят в центральный Рубеж.':catalog?.brackets.find(x=>x.code===node.code)?.description
   let body=''
   if(node.code==='REC'&&g?.recovery?.length)body+=recoveryHtml(g,false)
-  if(!t)body+='<p class="evo-empty">Матчи появятся после запуска поколения.</p>'
+  if(!t)body+='<p class="evo-empty">Матчей пока нет.</p>'
   else if(!node.matches.length&&!body)body+='<p class="evo-empty">'+(node.code==='FINAL'?'Финальный матч ещё не сыгран.':node.code==='REC'?'Отбор Recovery ещё не начался.':'Для этой части сетки пока нет матчей.')+'</p>'
   const groups=new Map()
   for(const m of node.matches){
@@ -357,8 +378,8 @@
      (R.insideBracket?replayHtml():'')+'</div></div>'
    }).join('')+'</div>'
   }
-  return '<section class="evo-detail" aria-label="Матчи выбранного узла"><div class="evo-detail-title">'+pcIcon('evo-'+node.icon)+'<div><h3>'+esc(title)+'</h3>'+
-   (description?'<p>'+esc(description)+'</p>':'')+'</div></div>'+body+'</section>'
+  return '<section class="evo-detail" aria-label="Матчи выбранного узла"><div class="evo-detail-title">'+pcIcon('evo-'+node.icon)+'<h3>'+esc(title)+'</h3></div>'+
+   (description?'<p class="evo-node-description">'+esc(description)+'</p>':'')+body+'</section>'
  }
  function recoveryHtml(g,heading=true){
   if(!g?.recovery?.length)return ''
@@ -370,10 +391,7 @@
   const o=C.overview,last=o.generations?.at(-1)
   const tournament=C.showExample?C.example:C.liveT
   const generation=!C.showExample&&C.gen===last?.id?C.generation:null
-  let html=bracketHtml(tournament,generation,true)
-  html+=controls()
-  if(last)html+='<div class="evo-live-footer">'+b('gen-'+last.id,'Полные итоги '+esc(last.id),'option')+'</div>'
-  return html
+  return bracketHtml(tournament,generation,true,last)+controls()
  }
 
  function labMetric(icon,label,value,attributes=''){
@@ -789,7 +807,15 @@
   bindHall(ui.root.querySelector('.hall-room'))
   bindLabTabs(ui.root.querySelector('.lab-tabs'))
   const stage=ui.root.querySelector('.evo-bracket-scroll')
-  if(stage)stage.scrollLeft=scrollLeft
+  if(stage){
+   stage.scrollLeft=scrollLeft
+   stage.addEventListener('keydown',event=>{
+    const line=event.target.closest('.evo-routes [data-x]')
+    if(!line||(event.key!=='Enter'&&event.key!==' '))return
+    event.preventDefault()
+    line.dispatchEvent(new MouseEvent('click',{bubbles:true}))
+   })
+  }
   for(const [selector,offset] of Object.entries(offsets)){const el=ui.root.querySelector(selector);if(el)el.scrollLeft=offset}
   syncReplayPosition()
   keepAwake()

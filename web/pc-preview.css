@@ -562,3 +562,39 @@ details[open] > .family-branch-label::before { transform:rotate(90deg); }
  .bot-detail-top { grid-template-columns:1fr; }.bot-detail-top .bot-feature { grid-row:auto; }
  .bot-detail-top .bot-badges { justify-content:flex-start; }.bot-detail-top > button { justify-self:start; }
 }
+
+/* The capture area follows each route without changing the line weight. */
+.evo-routes .evo-route-hit { stroke:#0000;stroke-width:15px;stroke-opacity:0;opacity:0;pointer-events:stroke;cursor:pointer; }
+.evo-routes .evo-route-line { pointer-events:none; }
+.evo-routes [data-x]:focus,.evo-routes path:focus { outline:0;box-shadow:none; }
+.evo-routes .evo-route-line { stroke:var(--route-idle); }
+.evo-routes [data-x]:is(:hover,:focus-visible) .evo-route-line { stroke:var(--route-active); }
+.evo-routes [data-x][aria-pressed=true] .evo-route-line { stroke:var(--route-active);stroke-width:2.5px; }
+.evo-routes:has([aria-pressed=true]) [aria-pressed=false] .evo-route-line { opacity:.66; }
+.evo-route-popover { margin-top:8px;padding:8px 10px;border-radius:8px;background:#384740;border:1px solid #647e6f; }
+.evo-route-popover > div { display:flex;justify-content:space-between;gap:8px;align-items:center; }
+.evo-route-popover h3 { font-size:15px;margin:0; }.evo-route-popover p { font-size:13px;margin:4px 0; }
+.evo-route-popover ul { margin:5px 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:5px 10px; }
+.evo-route-popover li { padding:3px 7px;border-radius:5px;background:#647d6b46;font-size:13px; }
+.evo-heading-actions { display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end; }
+
+/* Victory and defeat use separate one-way lanes, mirrored across the centre. */
+.evo-stage .evo-node { width:13%;height:12%;min-height:0;box-sizing:border-box; }
+.evo-stage .evo-node.evo-alpha,.evo-stage .evo-node.evo-recovery { width:15.5%; }
+.evo-stage .evo-node.evo-start { width:13%; }
+.evo-routes .route-win,.evo-legend .route-win,.evo-route-popover.route-win { --route-idle:#87b395;--route-active:#b4deb4; }
+.evo-routes .route-loss,.evo-legend .route-loss,.evo-route-popover.route-loss { --route-idle:#d68c84;--route-active:#ffb0a2; }
+.evo-routes marker .arrow-win { fill:#87b395;stroke:none; }
+.evo-routes marker .arrow-loss { fill:#d68c84;stroke:none; }
+.evo-routes .evo-route-hit { stroke-width:11px;stroke-opacity:0;opacity:0; }
+.evo-legend { display:flex;justify-content:center;gap:17px;padding:8px 3px 3px;color:#d4d9d8;font-size:12px; }
+.evo-legend span { display:flex;align-items:center;gap:7px; }
+.evo-legend i { position:relative;display:block;width:18px;height:2px;background:var(--route-idle); }
+.evo-legend i::after { content:"";position:absolute;top:-3px;right:0;border:4px solid transparent;border-right:0;border-left-color:var(--route-idle); }
+.evo-route-popover { max-width:700px;margin-inline:auto; }
+.evo-route-popover h3 small { margin-inline-start:5px;color:var(--route-active); }
+.evo-detail { box-sizing:border-box;max-width:780px;margin:9px auto 0;padding:13px 15px; }
+.evo-detail-title { display:flex;align-items:center;justify-content:center;gap:8px;text-align:center; }
+.evo-detail-title h3 { margin:0; }
+.evo-detail-title + .evo-node-description { text-align:center;max-width:58ch;margin:7px auto;color:var(--dim);font-size:13px; }
+.evo-detail > .evo-empty { text-align:center;margin:9px 0 0;padding:9px;border-radius:7px;background:#2b353a; }

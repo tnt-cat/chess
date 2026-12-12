@@ -218,7 +218,7 @@ const Screens=(()=>{
    if(!box.isConnected)return
    if(ACC.widget!==null)try{t.remove(ACC.widget)}catch{}
    ACC.captcha=''
-   ACC.widget=t.render(box,{sitekey:ACC.captchaKey,action:'register',callback:token=>{ACC.captcha=token},'expired-callback':()=>{ACC.captcha=''},'error-callback':()=>{ACC.captcha=''}})
+   ACC.widget=t.render(box,{sitekey:ACC.captchaKey,action:'register',size:box.clientWidth<300?'compact':'flexible',callback:token=>{ACC.captcha=token},'expired-callback':()=>{ACC.captcha=''},'error-callback':()=>{ACC.captcha=''}})
   }catch(e){accountMsg(e.message,false)}
  }
  function resetCaptcha(){ACC.captcha='';if(ACC.widget!==null)try{window.turnstile?.reset(ACC.widget)}catch{}}

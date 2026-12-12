@@ -82,6 +82,11 @@
 сайта, ключ сайта положит в настройки Worker'а, секрет — только в секреты Worker'а (его никто не видит).
 Пока права нет — в логе CI жёлтое предупреждение, регистрации ограничены 300 в сутки.
 
+Или новый токен сразу со всеми нужными правами (Workers Scripts, D1, Turnstile — Edit; Account Settings, User Details,
+Memberships — Read) по ссылке: https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22challenge_widgets%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22user_details%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22memberships%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=chess-deploy
+— создать, скопировать, вставить в GitHub: Settings → Secrets and variables → Actions → `CHESS_API_TOKEN` → Update;
+старый токен потом удалить (ключи прав — по шаблонам Cloudflare, `challenge_widgets` = Turnstile).
+
 Владелец лаборатории назначается один раз: зарегистрироваться на сайте («Аккаунт»), затем GitHub → **Actions** →
 **Owner** → **Run workflow** → свой id (8 цифр на экране «Аккаунт»; или сказать id Claude — он запустит сам). Если выкладывает Cloudflare из ветки `site` (первый способ), базу он
 не подключит — поэтому выкладка только из GitHub.

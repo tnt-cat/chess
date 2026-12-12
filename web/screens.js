@@ -28,16 +28,20 @@ const Screens=(()=>{
  const wait=ms=>new Promise(r=>setTimeout(r,ms))
 
  // ---------- Задачи ----------
- const P={puzzle:null,chess:null,step:1,selected:'',last:null,state:'idle',message:'',theme:'',result:null,hint:false,promo:null,set:null,themes:null,busy:false}
+ const P={puzzle:null,chess:null,step:1,selected:'',last:null,state:'idle',message:'',theme:'',result:null,hint:false,promo:null,set:null,themes:null,busy:false,menu:true,request:0}
  screens.puzzles={
   async open(opts={}){
-   if(opts.theme!==undefined)P.theme=opts.theme
+   P.menu=true
+   const request=++P.request
    P.set??=await Data.puzzleSet().catch(()=>null)
    P.themes??=(await Data.themes().catch(()=>({themes:[]}))).themes
-   if(!P.puzzle||opts.theme!==undefined||P.state==='done')await next()
-   else draw()
+   if(current!=='puzzles'||P.request!==request)return
+   if(opts.theme!==undefined){P.theme=opts.theme;return next()}
+   draw()
   },
   click(x,v){
+   if(x==='puzzlemenu'){P.menu=true;P.request++;P.busy=false;return draw()}
+   if(x==='warmup'){P.theme='';return next()}
    if(x==='next')return next()
    if(x==='hint'){if(P.state==='move'){P.hint=true;P.selected=P.puzzle.moves[P.step].slice(0,2);P.message='Подсказка: ходит фигура на '+P.selected+'. Задача не засчитается как решённая.'}return draw()}
    if(x==='giveup')return fail('Решение показано.')
@@ -45,16 +49,21 @@ const Screens=(()=>{
    if(x==='promote'&&P.promo){const m=P.promo+v;P.promo=null;return tryMove(m)}
    if(x==='sq')return square(v)
   },
+  leave(){P.request++;P.busy=false},
   change(e){if(e.target.id==='pzTheme'){P.theme=e.target.value;next()}}
  }
  async function next(){
-  P.busy=true;P.message='Загрузка…';draw()
-  try{P.puzzle=await Data.nextPuzzle(P.theme?{theme:P.theme}:{})}catch(e){P.puzzle=null;P.message=e.message}
-  P.busy=false
+  const request=++P.request
+  P.menu=false;P.busy=true;P.puzzle=null;P.chess=null;P.last=null;P.state='loading';P.message='Загрузка…';draw()
+  let puzzle=null
+  try{puzzle=await Data.nextPuzzle(P.theme?{theme:P.theme}:{})}catch{}
+  if(P.request!==request||current!=='puzzles')return
+  P.puzzle=puzzle;P.busy=false
   if(!P.puzzle){P.state='idle';P.message=P.theme?'Нет задач с этой темой.':'Задачи не загрузились.';return draw()}
   P.chess=new ChessCore.Chess(P.puzzle.fen);P.step=1;P.selected='';P.last=null;P.result=null;P.hint=false;P.promo=null
   P.state='intro';P.message='Ход соперника…';draw()
   await wait(500)
+  if(P.request!==request||current!=='puzzles')return
   const m=play(P.chess,P.puzzle.moves[0]);P.last=m
   P.state='move';P.message='Ваш ход: '+(P.puzzle.color==='w'?'белые':'чёрные')+'. Найдите лучший ход.';draw()
  }
@@ -77,8 +86,10 @@ const Screens=(()=>{
   if(!check.correct)return fail('Неверно. Правильный ход показан на доске.',uci)
   P.last=play(P.chess,uci)
   if(check.done)return solve()
+  const request=P.request
   P.state='reply';P.message='Верно! Соперник отвечает…';draw()
   await wait(450)
+  if(P.request!==request||current!=='puzzles')return
   P.last=play(P.chess,check.reply);P.step+=2
   P.state='move';P.message='Верно! Продолжайте.';draw()
  }
@@ -100,24 +111,43 @@ const Screens=(()=>{
   const known=P.puzzle.themes.map(c=>P.themes.find(t=>t.code===c)).filter(Boolean)
   return known.length?'<div class="theme-cards">'+known.map(t=>'<div class="theme-card"><div class="theme-heading">'+pcIcon(themeIcon(t.code))+'<b>'+esc(t.name)+'</b></div><p>'+esc(t.explanation)+'</p></div>').join('')+'</div>':''
  }
+ function puzzleHeader(progress,pz,back=false){
+  const metric=(icon,label,value)=>'<div><dt>'+pcIcon(icon)+label+'</dt><dd>'+value+'</dd></div>'
+  return '<div class="screen-head puzzle-head"><div><h1>Задачи</h1>'+demoMark(pz?.demo)+'</div>'+
+   '<dl class="puzzle-stats">'+metric('puzzle','Рейтинг задач',progress.rating)+metric('win','Решено',progress.solved)+metric('loss','Не решено',progress.failed)+'</dl>'+
+   (back?b('puzzlemenu','К задачам','option'):'')+'</div>'
+ }
+ function puzzleMenu(progress){
+  const featured=['fork','mateIn2','quietMove','defensiveMove','pin','discoveredAttack']
+  const available=(P.themes||[]).filter(t=>P.set?.themes?.[t.code])
+  const priority=featured.map(code=>available.find(t=>t.code===code)).filter(Boolean)
+  const plural=new Intl.PluralRules('ru')
+  const labelCount=count=>count+' '+({one:'задача',few:'задачи',many:'задач'}[plural.select(count)]||'задачи')
+  const theme=(t)=>b('theme-'+t.code,pcIcon(themeIcon(t.code))+'<span><strong>'+esc(t.name)+'</strong><small>'+labelCount(P.set.themes[t.code])+'</small></span>','puzzle-choice option')
+  return '<div class="screen puzzles">'+puzzleHeader(progress,null)+'<section class="puzzle-warmup">'+
+   '<div><h2>Ежедневная разминка</h2><p>Подбор по вашему рейтингу</p></div>'+b('warmup','Начать разминку','primary')+'</section>'+
+   '<h2>По темам</h2><div class="puzzle-choice-list">'+priority.map(theme).join('')+'</div>'+
+   '<details class="puzzle-all"><summary>Все темы</summary><div class="puzzle-choice-list">'+available.filter(t=>!priority.includes(t)).map(theme).join('')+'</div></details></div>'
+ }
  function puzzlesHtml(){
   const progress=Data.puzzleProgress(),pz=P.puzzle
+  if(P.menu)return puzzleMenu(progress)
   const themes=(P.themes||[]).map(t=>'<option value="'+esc(t.code)+'" '+(P.theme===t.code?'selected':'')+'>'+esc(t.name)+(P.set?.themes?.[t.code]?' ('+P.set.themes[t.code]+')':'')+'</option>').join('')
   const rating=P.result?P.result.rating:null
   const delta=rating?rating.after-rating.before:0
   const resultClass=P.state==='done'?(delta>0?' solved':' failed'):''
   const tone=delta>0?'positive':delta<0?'negative':'neutral'
-  return '<div class="screen puzzles"><div class="screen-head"><h1>Задачи</h1>'+demoMark(pz?.demo)+
-   '<div class="stats"><span>Рейтинг задач <b>'+progress.rating+'</b></span><span>Решено '+progress.solved+'</span><span>Не решено '+progress.failed+'</span></div></div>'+
+  return '<div class="screen puzzles">'+puzzleHeader(progress,pz,true)+
    '<div class="puzzle-layout"><div class="puzzle-board">'+(P.chess?boardHtml(P.chess,{flipped:pz.color==='b',selected:P.selected,last:P.last,hints:true}):'<div class="miniboard empty"></div>')+'</div>'+
    '<div class="puzzle-side card"><h2>'+pcIcon('evo-solve')+'Решение</h2>'+
    '<label>Тема <select id="pzTheme"><option value="">Любая</option>'+themes+'</select></label>'+
-   (pz?'<p class="puzzle-info">Задача '+esc(pz.id)+' · рейтинг '+pz.rating+' · ходов: '+pz.total+(pz.url?' · <a href="'+esc(pz.url)+'" target="_blank" rel="noopener noreferrer">на Lichess</a>':'')+'</p>':'')+
+   (pz?'<dl class="puzzle-details"><div><dt>Задача</dt><dd>#'+esc(pz.id)+'</dd></div><div><dt>Рейтинг</dt><dd>'+esc(pz.rating)+'</dd></div><div><dt>Ходов</dt><dd>'+esc(pz.total)+'</dd></div></dl>'+
+    (pz.url?'<a class="puzzle-source-link" href="'+esc(pz.url)+'" target="_blank" rel="noopener noreferrer">На Lichess</a>':''):'')+
    '<p class="puzzle-message'+resultClass+'" role="status">'+esc(P.message)+'</p>'+
    (P.promo?'<div class="row">'+['q','r','b','n'].map(k=>b('promote-'+k,ctx.piece(k,pz.color),'option','aria-label="'+PIECE_NAMES[k]+'"')).join('')+'</div>':'')+
    (rating?'<div class="puzzle-rating '+tone+'"><span>Рейтинг задач</span><b>'+rating.after+'</b><span>'+(delta>0?'+':'')+delta+'</span></div>':'')+
    (P.state==='done'?themeCards():'')+
-   '<div class="puzzle-actions">'+(P.state==='move'?b('hint',pcIcon('lightbulb')+'Подсказка','option')+b('giveup',pcIcon('evo-solve')+'Показать решение','option'):'')+b('next',pcIcon('evo-next')+(P.state==='done'?'Следующая задача':'Другая задача'),'primary')+'</div>'+
+   '<div class="puzzle-actions">'+(P.state==='move'?b('hint',pcIcon('lightbulb')+'Подсказка','option')+b('giveup',pcIcon('evo-solve')+'Показать решение','option'):'')+b('next',pcIcon('evo-next')+(P.state==='done'?'Следующая задача':'Другая задача'),'primary',P.busy?'disabled':'')+'</div>'+
    (P.set&&!P.set.demo?'<p class="source">Задачи: база Lichess, лицензия '+esc(P.set.license)+'. В наборе '+P.set.count+'.</p>':'')+
    '</div></div></div>'
  }
@@ -149,6 +179,13 @@ const Screens=(()=>{
  }
  function drawLearn(){
   if(current!=='learn'||!root)return
+  const lessons=[
+   ['evo-start','Доска и первый ход','Каждая клетка имеет адрес, например e4. Белые начинают. Затем стороны ходят по очереди.'],
+   ['local','Как ходят фигуры','Ладья ходит по прямой, слон по диагонали, ферзь умеет и то и другое. Конь ходит буквой Г и перепрыгивает фигуры. Король ходит на одну клетку, пешка идёт вперёд, а берёт по диагонали.'],
+   ['mate','Шах, мат и пат','Шах — нападение на короля. Если защититься от шаха невозможно, это мат. Если шаха нет, но делать ход нечем, это пат.'],
+   ['evo-next','Особые ходы','У короля с ладьёй есть рокировка. Пешка может взять на проходе сразу после двойного хода соседней пешки. Дойдя до последней горизонтали, пешка становится ферзём, ладьёй, слоном или конём.']
+  ]
+  const basics='<section class="learn-basics"><h2>С нуля</h2>'+lessons.map(([icon,title,content])=>'<details><summary>'+pcIcon(icon)+title+'</summary><p>'+esc(content)+'</p></details>').join('')+'</section>'
   const stats=Data.puzzleThemes().themes
   const weak=Object.entries(stats).filter(([c,s])=>s.failed>=2&&s.failed>s.solved&&L.themes.some(t=>t.code===c)).sort((a,b)=>b[1].failed-a[1].failed).slice(0,5)
   const card=t=>{const s=stats[t.code],n=L.set?.themes?.[t.code]||0,total=(s?.solved||0)+(s?.failed||0)
@@ -156,7 +193,7 @@ const Screens=(()=>{
     (total?'<div class="theme-progress"><small>Решено '+s.solved+' из '+total+'</small><progress value="'+s.solved+'" max="'+total+'" aria-label="Решённые задачи этой темы"></progress></div>':'<small>Пока нет попыток</small>')+
     (n?b('solve-'+t.code,pcIcon('evo-solve')+'Решать задачи · '+n,'option'):'')+'</div>'}
   root.innerHTML='<div class="screen learn"><div class="screen-head"><h1>Обучение</h1></div>'+
-   (weak.length?'<h2>Над чем поработать</h2><p>Темы, где у вас больше нерешённых задач:</p><div class="theme-cards">'+weak.map(([c])=>card(L.themes.find(t=>t.code===c))).join('')+'</div>':'')+
+   basics+(weak.length?'<h2>Над чем поработать</h2><p>Темы, где у вас больше нерешённых задач:</p><div class="theme-cards">'+weak.map(([c])=>card(L.themes.find(t=>t.code===c))).join('')+'</div>':'')+
    '<h2>Темы тактики</h2><div class="theme-cards">'+L.themes.map(card).join('')+'</div></div>'
  }
 
@@ -314,7 +351,7 @@ const Screens=(()=>{
   const loginAttrs='required autocapitalize="none" spellcheck="false"'
   const signIn=field('acc-login','Логин','text','username',loginAttrs)+field('acc-pass','Пароль','password','current-password','required')+
    '<div id="acc-code-box" hidden>'+field('acc-code','Код из приложения или восстановления','text','one-time-code')+'</div>'
-  const signUp=field('acc-new-login','Логин (его видите только вы)','text','username',loginAttrs+' minlength="'+Account.LOGIN_MIN+'"')+
+  const signUp=field('acc-new-login','Логин','text','username',loginAttrs+' minlength="'+Account.LOGIN_MIN+'"')+
    field('acc-new-pass','Пароль','password','new-password','required minlength="'+Account.MIN_PASSWORD+'" aria-describedby="entry-pass-note"')+
    '<small class="entry-field-note" id="entry-pass-note" aria-live="polite"></small>'+
    field('acc-new-pass2','Повторите пароль','password','new-password','required')+
@@ -358,19 +395,19 @@ const Screens=(()=>{
    }
    return
   }
-  let html='<div class="screen account">'+accountHead()
+  let html='<div class="screen account security-screen">'+accountHead()
   {
    // Security of one's own account (the nick, id and «Выйти» are in the profile).
-   html+='<p class="account-who">Вход по логину <b>'+esc(who.login)+'</b> — его видите только вы.</p><div class="account-cards">'+
-    '<div class="card"><h2>Коды из приложения</h2>'
+   html+='<div class="security-identity">'+pcIcon('security')+'<div><span>Логин</span><strong>'+esc(who.login)+'</strong></div></div><div class="account-cards">'+
+    '<section class="card security-card"><h2>'+pcIcon('security-device')+'Коды из приложения</h2>'
    if(ACC.recovery)html+='<p>Коды восстановления. Сохраните — больше не покажутся:</p><pre class="account-codes">'+ACC.recovery.map(esc).join('\n')+'</pre>'+b('codesfile','Скачать файлом','option')+b('recoverydone','Сохранил','primary')
-   else if(who.totp)html+='<p>Включены.</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
+   else if(who.totp)html+='<p class="security-state active">Включены</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
    else if(ACC.setup)html+='<p>Ключ для приложения (Google Authenticator, Aegis, 2FAS):</p><pre class="account-codes">'+esc(ACC.setup.secret.replace(/(.{4})/g,'$1 ').trim())+'</pre>'+
     '<p><a href="'+esc(ACC.setup.uri)+'">Открыть в приложении</a></p>'+field('acc-on-code','Код из приложения','text','one-time-code','inputmode="numeric"')+b('totpon','Включить','primary')
-   else html+='<p>Выключены.</p>'+b('totpstart','Подключить','option')
-   html+='</div><div class="card"><h2>Пароль</h2>'+(ACC.password?field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
-    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','primary'):b('passwordopen','Сменить пароль','option'))+'</div>'+
-    (who.role==='owner'?'<div class="card"><h2>Пользователи</h2>'+b('admin','Открыть','option')+'</div>':'')+'</div>'
+   else html+='<p class="security-state">Выключены</p>'+b('totpstart','Подключить','option')
+   html+='</section><section class="card security-card"><h2>'+pcIcon('security-key')+'Пароль</h2>'+(ACC.password?field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
+    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','primary'):b('passwordopen','Сменить пароль','option'))+'</section>'+
+    (who.role==='owner'?'<section class="card security-card"><h2>'+pcIcon('friends')+'Пользователи</h2>'+b('admin','Открыть','option')+'</section>':'')+'</div>'
   }
   root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
  }
@@ -442,31 +479,38 @@ const Screens=(()=>{
 
  // ---------- Friends (Account.friends*): search by exact nick or id, requests, the list ----------
  const FR={data:null,found:null,q:'',busy:false}
- const who2=u=>'<b>'+(u.nick?esc(u.nick):'Без ника')+'</b> <span>id '+u.id+'</span>'
+ const who2=u=>'<div class="friend-person"><span class="friend-avatar">'+pcIcon('ui-player')+'</span><div><b>'+
+  (u.nick?esc(u.nick):'Без ника')+'</b><small>ID '+esc(u.id)+'</small></div></div>'
  const STATE={friends:'В друзьях',outgoing:'Заявка отправлена',incoming:'Хочет в друзья',me:'Это вы'}
  function drawFriends(){
   if(current!=='friends'||!root)return
   const d=FR.data,f=FR.found
-  const list=(title,items,buttons)=>items?.length?'<h2>'+title+'</h2><ul class="friend-list">'+items.map(u=>'<li>'+who2(u)+' '+buttons(u)+'</li>').join('')+'</ul>':''
+  const row=(u,actions)=>'<li>'+who2(u)+'<div class="friend-actions">'+actions+'</div></li>'
+  const list=(icon,title,items,actions)=>items?.length?'<section class="friend-panel"><h2>'+pcIcon(icon)+title+'</h2><ul class="friend-list">'+items.map(u=>row(u,actions(u))).join('')+'</ul></section>':''
   let html='<div class="screen friends"><div class="screen-head"><h1>Друзья</h1></div>'+
-   '<form class="admin-search" data-friends-form>'+field('fr-q','Ник или id','search','off','',FR.q)+'<button type="submit" class="option">Найти</button></form>'
-  if(f)html+='<ul class="friend-list found"><li>'+who2(f)+' '+(f.state==='none'?b('add-'+f.id,'Добавить','primary'):f.state==='incoming'?b('add-'+f.id,'Принять','primary'):'<span>'+STATE[f.state]+'</span>')+'</li></ul>'
-  if(d){
-   html+=list('Заявки',d.incoming,u=>b('add-'+u.id,'Принять','primary')+b('remove-'+u.id,'Отклонить','option'))+
-    list('Друзья',d.friends,u=>b('remove-'+u.id,'Удалить','option danger'))+
-    list('Отправленные',d.outgoing,u=>b('remove-'+u.id,'Отменить','option'))
-   if(!d.friends.length&&!d.incoming.length&&!d.outgoing.length)html+='<p>Пока никого.</p>'
+   '<section class="friend-panel friend-search-panel"><h2>'+pcIcon('player-search')+'Поиск игроков</h2><form class="admin-search friends-search" data-friends-form>'+
+   field('fr-q','Ник или ID','search','off','required',FR.q)+'<button type="submit" class="primary">Найти</button></form>'
+  if(f){
+   const action=f.state==='none'?b('add-'+f.id,'Добавить','primary'):f.state==='incoming'?b('add-'+f.id,'Принять','primary'):'<span class="friend-status">'+esc(STATE[f.state])+'</span>'
+   html+='<ul class="friend-list found">'+row(f,action)+'</ul>'
   }
-  root.innerHTML=html+'<p id="fr-msg" role="status"></p></div>'
+  html+='<p id="fr-msg" role="status"></p></section>'
+  if(d){
+   html+='<div class="friend-panels">'+list('user-plus','Заявки',d.incoming,u=>b('add-'+u.id,'Принять','primary')+b('remove-'+u.id,'Отклонить','option'))+
+    list('friends','Друзья',d.friends,u=>b('remove-'+u.id,'Удалить','option danger'))+
+    list('evo-next','Отправленные',d.outgoing,u=>b('remove-'+u.id,'Отменить','option'))+'</div>'
+   if(!d.friends.length&&!d.incoming.length&&!d.outgoing.length)html+='<p class="friend-empty">Список друзей пока пуст.</p>'
+  }
+  root.innerHTML=html+'</div>'
  }
- const frError=e=>{FR.busy=false;const m=root?.querySelector('#fr-msg');if(m){m.textContent=e.message;m.className='error'}}
+ const frError=e=>{FR.busy=false;drawFriends();const m=root?.querySelector('#fr-msg');if(m){m.textContent=e.message;m.className='error'}}
  async function frRun(fn){
   if(FR.busy)return
   FR.busy=true
   try{await fn();FR.data=await Account.friends();FR.busy=false;drawFriends()}catch(e){frError(e)}
  }
  screens.friends={
-  async open(){FR.data=null;FR.found=null;FR.q='';FR.busy=false;drawFriends();await frRun(async()=>{})},
+  async open(){FR.data=null;FR.found=null;FR.q='';FR.busy=false;drawFriends();await frRun(async()=>{});if(current==='friends')root.querySelector('#fr-q')?.focus()},
   click(x,v){
    switch(x){
     case 'search':

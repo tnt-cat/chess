@@ -17,6 +17,7 @@ let level=Math.min(5,Math.max(1,prefs.level||2))
 $('#brand').innerHTML=piece('n','w')+'<span>Chess</span>'
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(prefs.sound)Effects.unlock()},{passive:true})
 document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',pcIcon(b.dataset.a)))
+$('#player-find').innerHTML=btn('friendlist',pcIcon('player-search')+'<span>Поиск игроков</span> <small>Ник или ID</small>','player-find-button option')
 $('aside').insertAdjacentHTML('beforeend','<p id="warning" role="status"></p>')
 $('#panel').insertAdjacentHTML('afterend','<section id="analysis"></section>')
 
@@ -60,7 +61,7 @@ save('player',me)
 // the login stays private. Without accounts (our own server) the name is the local one, as before.
 const account=()=>typeof Account!=='undefined'&&Account.known()?.login?Account.known():null
 const shownName=()=>account()?(account().nick||'Без ника'):me.name
-const face=()=>'<span class="face">'+(ProfileView.allowedImage.test(me.avatarImage||'')?'<img alt="" src="'+me.avatarImage+'">':piece(/^[pnbrqk]$/.test(me.avatar)?me.avatar:'n','w'))+'</span>'
+const face=()=>'<span class="face">'+(ProfileView.allowedImage.test(me.avatarImage||'')?'<img alt="" src="'+me.avatarImage+'">':ProfileView.presetAvatar(me.avatar))+'</span>'
 const modeOfRecord=g=>{
  const minutes=(g.initial+40*(g.inc||0))/60000
  return !g.initial?'':minutes<3?'bullet':minutes<10?'blitz':'rapid'
@@ -91,9 +92,9 @@ function menu(){
   '<div class="pc-shortcuts">'+btn('online',pcIcon('online')+'По сети','option')+btn('choose-bot',pcIcon('bot')+'С ботом','option')+'</div></div>'+
   '<div class="pc-board-preview" aria-hidden="true">'+tiles+'</div></section>'+
   (game&&!game.result?btn('resume',pcIcon('history')+'Продолжить партию','pc-resume option'):'')+
-  '<div class="pc-home-columns"><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+records(4)+'</section>'+
-  '<section class="pc-friends"><h2>'+pcIcon('friends')+'Друзья</h2><p class="friend-placeholder"><span>Список пока недоступен</span>'+
-  btn('friends','Вызов','option','disabled')+'</p></section></div>'
+  '<div class="pc-home-columns"><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+(archive.length?records(4):
+   '<div class="home-first-game">'+pcIcon('local')+'<div><strong>Первая партия</strong><div>'+btn('playmenu','Играть','option')+btn('puzzles','Разминка','option')+'</div></div></div>')+'</section>'+
+  '<section class="pc-friends"><h2>'+pcIcon('friends')+'Друзья</h2>'+btn('friendlist',pcIcon('user-plus')+'Найти игрока','option friend-find')+'</section></div>'
 }
 const verdictMark=row=>{
  const verdict=/^(Неточность|Ошибка|Зевок)/.exec(row?.verdict||'')?.[1]
@@ -416,9 +417,9 @@ function profile(){
  // Own profile: «Изменить», «Безопасность» and «Выйти». Profiles of other people (with friends) show the id, not these.
  const acc=account()
  modal('Профиль','<div class="profile-cover">'+face()+'<div><h3>'+escapeText(shownName())+' '+ProfileView.flag(me.country)+'</h3><small>'+(acc?'id '+escapeText(acc.id)+' · ':'')+'С '+escapeText(me.created)+'</small></div>'+
-  '<div class="profile-own">'+btn('edit','Изменить','option')+(acc?btn('security','Безопасность','option')+btn('logout','Выйти','option'):'')+'</div></div>'+
+  '<div class="profile-own">'+btn('edit',pcIcon('profile-edit')+'Изменить','option')+(acc?btn('security',pcIcon('security')+'Безопасность','option')+btn('logout',pcIcon('evo-next')+'Выйти','option profile-logout'):'')+'</div></div>'+
   metrics([['Рейтинг задач',stats.puzzles.rating],['Решено задач',stats.puzzles.solved],['Всего партий',stats.games.total],['С ботами',stats.games.vsBot]],true)+
-  '<h3>Контроль времени</h3><div class="profile-modes">'+cards+'</div><small>Сетевой Elo появится после запуска онлайна.</small>'+
+  '<h3>Контроль времени</h3><div class="profile-modes">'+cards+'</div>'+
   '<h3>Активность против ботов</h3>'+ProfileView.chart(window,day.day,btn)+
   '<section class="profile-day-summary" aria-live="polite"><strong>'+day.label+'</strong>'+split('Партий',day)+'</section>'+
   '<h3>За всё время в этом режиме</h3>'+metrics([['Партий',ProfileView.total(summary)],['Победы',summary.win],['Ничьи',summary.draw],['Поражения',summary.loss],['Доля побед',rate],['Лучшая серия',best],['Текущая серия побед',streak]])+
@@ -426,14 +427,23 @@ function profile(){
   (prefs.privateColors?'<div class="profile-colors">'+split('Белыми',colors.w)+split('Чёрными',colors.b)+'</div>':''))
  dialog.classList.add('profile-dialog')
 }
+function avatarOptions(custom,chosen){
+ const hasCustom=ProfileView.allowedImage.test(custom||'')
+ const chosenPreset=ProfileView.presets.some(([key])=>key===chosen)?chosen:'n'
+ const options=ProfileView.presets.map(([key,label])=>[key,label,ProfileView.presetAvatar(key)])
+ if(hasCustom)options.unshift(['custom','Своя картинка','<img alt="" src="'+custom+'">'])
+ return options.map(([code,label,art])=>'<label class="avatar-option" title="'+label+'"><input type="radio" name="profileAvatar" value="'+code+'" aria-label="'+label+'" '+
+  (code===(hasCustom?'custom':chosenPreset)?'checked':'')+'><span>'+art+'</span></label>').join('')
+}
+
 function editProfile(){
  pendingAvatar=null
  const acc=account(),owner=acc?.role==='owner'
  modal('Изменить профиль',(acc?'<label>Ник ('+(owner?'любой свободный':'от '+Account.NICK_MIN+' символов, у каждого свой')+')<input id="nickname" maxlength="20" autocomplete="nickname" value="'+escapeText(acc.nick||'')+'"></label>'+
    (owner?'<label>id<input id="accountId" type="number" min="1" max="99999999" value="'+escapeText(acc.id)+'"></label>':''):
-   '<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label>')+'<p id="nickStatus" class="error" role="status"></p><fieldset class="flag-picker"><legend>Флаг</legend>'+ProfileView.countryPicker(me.country)+'</fieldset><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
+   '<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label>')+'<p id="nickStatus" class="error" role="status"></p><fieldset class="flag-picker"><legend>Флаг</legend>'+ProfileView.countryPicker(me.country)+'</fieldset><fieldset class="avatar-picker"><legend>Аватар</legend><div id="avatarOptions">'+avatarOptions(me.avatarImage,me.avatar)+'</div></fieldset>'+
   '<label>Своя картинка<input type="file" id="customAvatar" accept="image/png,image/jpeg,image/webp"></label><p id="avatarStatus" role="status"></p>'+
-  btn('resetAvatar','Вернуть фигуру','option')+btn('saveProfile','Сохранить','primary'))
+  btn('saveProfile','Сохранить','primary'))
 }
 
 // The nick and (owner) the id are saved on the site first: a taken or forbidden nick keeps the dialog open.
@@ -449,7 +459,11 @@ async function saveProfile(){
   button.disabled=false
   me.name=Account.known()?.nick||me.name
  }else me.name=$('#nickname').value.trim()||'Игрок'
- me.country=dialog.querySelector('[name="country"]:checked')?.value||'';me.avatar=$('#avatar').value;if(pendingAvatar!==null)me.avatarImage=pendingAvatar;save('player',me);render();profile()
+ me.country=dialog.querySelector('[name="country"]:checked')?.value||''
+ const choice=dialog.querySelector('[name="profileAvatar"]:checked')?.value
+ if(choice==='custom'){if(pendingAvatar!==null)me.avatarImage=pendingAvatar}
+ else if(choice){me.avatar=choice;me.avatarImage=''}
+ save('player',me);render();profile()
 }
 
 function settings(){
@@ -489,7 +503,6 @@ document.addEventListener('click',async e=>{
  case 'puzzles':dialog.close();screen='puzzles';break
  case 'analysis':dialog.close();if(game&&(game.result||game.imported)){screen='play';showResult=false;reviewOpen=true;break}return modal('Анализ','<p>Открой завершённую партию или загрузи запись для разбора.</p>'+btn('archive','Из истории','option')+btn('io','PGN / FEN','option'))
  case 'edit':return editProfile()
- case 'resetAvatar':pendingAvatar='';dialog.querySelector('[data-a="saveProfile"]').disabled=false;$('#customAvatar').value='';$('#avatarStatus').textContent='Будет показана фигура.';return
  case 'saveProfile':return saveProfile()
  case 'security':dialog.close();screen='account';break
  case 'logout':{dialog.close();Account.logout().catch(e=>alert(e.message));return}
@@ -583,7 +596,7 @@ dialog.onchange=async e=>{
   saveButton.disabled=true;status.textContent='Обработка изображения…'
   try{
    const cropped=await ProfileView.crop(file)
-   if(status.isConnected&&e.target.files[0]===file){pendingAvatar=cropped;status.textContent='Изображение готово. Сохраните профиль.'}
+   if(status.isConnected&&e.target.files[0]===file){pendingAvatar=cropped;$('#avatarOptions').innerHTML=avatarOptions(cropped,me.avatar);status.textContent='Изображение готово.'}
   }catch(error){if(status.isConnected&&e.target.files[0]===file)status.textContent=error.message}
   finally{if(saveButton.isConnected&&(e.target.files[0]===file||!e.target.files.length))saveButton.disabled=false}
   return

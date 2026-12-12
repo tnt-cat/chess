@@ -1,5 +1,13 @@
 /* Profile presentation and local avatar preparation. */
 const ProfileView=(()=>{
+ const pieces={n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}
+ const illustrated={'evo-alpha':'Корона','evo-recovery':'Оберег',robot:'Робот','evo-apex':'Вершина',oracle:'Оракул',phoenix:'Феникс'}
+ const presets=[...Object.entries(pieces),...Object.entries(illustrated)]
+ function presetAvatar(code){
+  if(Object.hasOwn(pieces,code))return piece(code,'w')
+  if(code==='oracle'||code==='phoenix')return ChessInsignia.title(code,0)
+  return Object.hasOwn(illustrated,code)?pcIcon(code):piece('n','w')
+ }
  const modes=[['rapid','Рапид'],['blitz','Блиц'],['bullet','Пуля']]
  const dayMs=86400000,dateFmt=new Intl.DateTimeFormat('ru',{day:'numeric',month:'short',timeZone:'UTC'})
  const blank=()=>({win:0,draw:0,loss:0}),total=x=>x.win+x.draw+x.loss
@@ -86,5 +94,5 @@ const ProfileView=(()=>{
   if(result.length>51200||!allowedImage.test(result))throw Error('Файл не удалось сохранить. Попробуйте другое изображение.')
   return result
  }
- return {modes,countryOptions,countryPicker,countryName,flag,stats,chart,crop,total,allowedImage}
+ return {presets,presetAvatar,modes,countryOptions,countryPicker,countryName,flag,stats,chart,crop,total,allowedImage}
 })()

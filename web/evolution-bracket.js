@@ -55,10 +55,10 @@ const EvolutionBracket=(()=>{
   ['start-rub','start','lower1','loss',[[147,192],[167,192],[167,200],[193,200]],true],
   ['apex-final','apex','final','win',[[260,82],[260,43],[420,43]]],
   ['apex-rub','apex','lower1','loss',[[260,134],[260,173]]],
-  ['rub-apex-middle','lower1','apex-middle','win',[[327,195],[348,195],[410,130],[433,130]]],
+  ['rub-apex-middle','lower1','apex-middle','win',[[327,195],[375,195],[375,130],[433,130]]],
   ['rub-depth','lower1','lower2','loss',[[260,226],[260,253]]],
-  ['depth-rub-middle','lower2','rub-middle','win',[[327,273],[353,273],[410,216],[433,216]]],
-  ['depth-bottom','lower2','lower2-middle','loss',[[327,290],[355,290],[403,305],[433,305]]]
+  ['depth-rub-middle','lower2','rub-middle','win',[[327,273],[375,273],[375,216],[433,216]]],
+  ['depth-bottom','lower2','lower2-middle','loss',[[327,290],[375,290],[375,305],[433,305]]]
  ]
  const centre=[
   ['apex-final-middle','apex-middle','final','win',[[512,98],[512,67]]],
@@ -69,19 +69,7 @@ const EvolutionBracket=(()=>{
   ['bottom-rub-middle','lower2-middle','rub-middle','win',[[512,274],[512,235]]],
   ['depth-recovery','lower2-middle','recovery','loss',[[500,326],[500,339]]]
  ]
- const focusPath=points=>{
-  const at=(point,neighbor,distance)=>{
-   const dx=neighbor[0]-point[0],dy=neighbor[1]-point[1],length=Math.hypot(dx,dy)
-   const fraction=Math.min(.45,distance/length)
-   return (point[0]+dx*fraction)+' '+(point[1]+dy*fraction)
-  }
-  let path='M'+points[0].join(' ')
-  for(let i=1;i<points.length-1;i++){
-   const p=points[i]
-   path+='L'+at(p,points[i-1],10)+'Q'+p.join(' ')+' '+at(p,points[i+1],10)
-  }
-  return path+'L'+points.at(-1).join(' ')
- }
+ const focusPath=points=>points.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join(' ')
  const routes=[
   ...paired.flatMap(([key,from,to,kind,points,direct])=>['left','right'].map(side=>({
    id:key+'-'+side,from:from+'-'+side,to:['final','apex-middle','rub-middle','lower2-middle'].includes(to)?to:to+'-'+side,

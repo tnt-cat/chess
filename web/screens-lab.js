@@ -50,7 +50,7 @@
   const kind=x.kind==='genesis'||x.id==='genesis-000'?'king':champion?'alpha':titles.some(t=>t.place===1)?'rook':titles.length?'bishop':'pawn'
   return '<span class="lab-bot-avatar '+kind+'" aria-hidden="true">'+ui.ctx.piece({king:'k',alpha:'q',rook:'r',bishop:'b',pawn:'p'}[kind],'w')+'</span>'
  }
- const titleArt=code=>catalog?.titles.some(t=>t.code===code)?'<img class="title-art" alt="" aria-hidden="true" src="assets/titles/'+esc(code)+'.webp">':''
+ const titleArt=code=>catalog?.titles.some(t=>t.code===code)?ChessInsignia.illustratedTitle(code)||'<img class="title-art" alt="" aria-hidden="true" src="assets/titles/'+esc(code)+'.webp">':''
 
  const rankedTitle=(code,place)=>'<span class="ranked-title rank-'+(Number(place)||0)+'">'+titleArt(code)+'</span>'
  const skillIcons={attack:'hunter',defense:'guardian',positional:'architect',endgame:'finisher',opening:'pioneer',conversion:'dominator',survival:'phoenix',tactical:'oracle',creativity:'chaos'}
@@ -345,7 +345,7 @@
    (stage?'<p>'+esc(stage)+'</p>':'')+'</div>'+
    '<div class="evo-heading-actions">'+(live&&latest?b('gen-'+latest.id,'Полные итоги '+esc(latest.id),'option'):'')+
    (live&&C.showExample?b('bracketLive','К текущему турниру','option'):live&&!t?b('bracketDemo','Показать демо','option'):'')+'</div></div>'+
-   '<div class="evo-bracket-scroll" tabindex="0" aria-label="Схема турнира"><div class="evo-stage">'+edges+
+   '<div class="evo-bracket-frame" aria-label="Схема турнира"><div class="evo-stage">'+edges+
    '<span class="evo-wing-label left">Левое крыло</span><span class="evo-wing-label right">Правое крыло</span>'+
    nodes.filter(n=>n.x!=null).map(nodeButton).join('')+'</div></div>'+legend+routeDetails+
    (nodes.some(n=>n.code==='LB3')?'<div class="evo-extra">'+nodeButton(nodes.find(n=>n.code==='LB3'))+'</div>':'')+
@@ -596,8 +596,9 @@
   if(C.overview.demo)return demoOnly
   const h=C.hall
   if(!h)return '<p>Загрузка…</p>'
-  const titles=['hunter','guardian','oracle','phoenix','sovereign','main-champion','alpha-prime','absolute-alpha']
-  const slots=[[7.4,85],[16.4,82],[25.4,80.5],[34.4,79],[64,85],[73.1,82],[82.2,80],[91.1,79]]
+  const titles=['phoenix','oracle','guardian','hunter','absolute-alpha','alpha-prime','main-champion','sovereign']
+  const leftSlots=[[7.5,85],[16.5,82],[25.5,80.5],[34.5,79]]
+  const slots=[...leftSlots,...leftSlots.slice().reverse().map(([x,foot])=>[100-x,foot])]
   const hasAlphas=!!h.alphas.length,showAlphas=hasAlphas&&C.hallView==='alphas'
   const lastPage=Math.max(0,Math.ceil(h.alphas.length/slots.length)-1),page=Math.min(lastPage,C.hallPage)
   const exhibit=(id,name,art,[x,foot],hero=false)=>{
@@ -621,7 +622,7 @@
   const pagination=showAlphas&&lastPage?'<div class="hall-pages">'+(page?b('hallPage-'+(page-1),'Предыдущие','option'):'')+
    '<span>'+(page+1)+' / '+(lastPage+1)+'</span>'+(page<lastPage?b('hallPage-'+(page+1),'Следующие','option'):'')+'</div>':''
   return '<section class="hall-room" aria-label="Зал славы"><div class="hall-scene"><div class="hall-backdrop" aria-hidden="true"></div>'+
-   '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','apex-sovereign',[51.2,94],true)+'</div>'+
+   '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','apex-sovereign',[50,94],true)+'</div>'+
    '<button class="hall-reset" type="button" title="Вернуться к общему виду (Esc)">Общий вид</button></section>'+
    browse+pagination+
    '<div id="hall-disclosure" aria-live="polite">'+hallExhibit(h)+'</div>'+
@@ -763,14 +764,15 @@
    (o.running?b('pause','Пауза (и отменить серию)'):last&&last.status!=='finished'?b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':''):'')+'</div>'
   html+=powerHtml()
   if(o.running||(last&&last.status!=='finished'))return html
-  html+='<div class="lab-card"><h3>Следующее поколение</h3><div class="genes">'+
-   field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+field('ecNodes','Узлов',500,100000,d.nodes,500)+
-   '<label>Жизней <select id="ecLives"><option'+(d.lives===3?' selected':'')+'>3</option><option'+(d.lives===4?' selected':'')+'>4</option></select></label>'+
-   '<label>Партий в матче <select id="ecGames">'+[2,4,6,8,10].map(n=>'<option'+(n===2*d.matchPairs?' selected':'')+'>'+n+'</option>').join('')+'</select></label>'+
-   field('ecTiebreak','Пар тай-брейка',0,5,d.tiebreakPairs)+field('ecPlies','Лимит партии, полуходов',60,600,d.maxPlies,10)+
-   field('ecTasks','Задач на арену',4,100,d.arenaTasks)+field('ecArenaGames','Партий на арену',2,40,d.arenaGames)+field('ecArenaPlies','Лимит партии арены',20,300,d.arenaPlies,10)+
-   field('ecRounds','Туров швейцарки Recovery',1,9,d.recoveryRounds)+field('ecSwiss','Мест в швейцарке Recovery',2,64,d.recoverySwissMax)+
-   '</div><p><small>Значения вне пределов лаборатория сама поправит до ближайших допустимых. Серия идёт, пока не закончится или пока не нажата «Пауза».</small></p>'+b('control','Запустить','primary',C.busy?'disabled':'')+'</div>'
+  const select=(id,label,values,current)=>'<label>'+label+' <select id="'+id+'">'+values.map(n=>'<option'+(n===current?' selected':'')+'>'+n+'</option>').join('')+'</select></label>'
+  const group=(icon,title,fields)=>'<fieldset class="gen-fieldset"><legend>'+pcIcon(icon)+title+'</legend><div>'+fields+'</div></fieldset>'
+  html+='<section class="lab-card next-generation"><h3>Следующее поколение</h3><div class="gen-config">'+
+   group('evo-start','Состав',field('ecCount','Поколений подряд',1,20,1)+field('ecSize','Ботов',4,64,d.size)+select('ecLives','Жизней',[3,4],d.lives))+
+   group('local','Матчи',field('ecNodes','Узлов',500,100000,d.nodes,500)+select('ecGames','Партий в матче',[2,4,6,8,10],2*d.matchPairs)+
+    field('ecTiebreak','Пар тай-брейка',0,5,d.tiebreakPairs)+field('ecPlies','Лимит партии, полуходов',60,600,d.maxPlies,10))+
+   group('evo-tactic','Skill Arenas',field('ecTasks','Задач на арену',4,100,d.arenaTasks)+field('ecArenaGames','Партий на арену',2,40,d.arenaGames)+field('ecArenaPlies','Лимит партии арены',20,300,d.arenaPlies,10))+
+   group('evo-recovery','Recovery',field('ecRounds','Туров швейцарки',1,9,d.recoveryRounds)+field('ecSwiss','Мест в швейцарке',2,64,d.recoverySwissMax))+
+   '</div><div class="generation-submit">'+b('control','Запустить','primary',C.busy?'disabled':'')+'</div></section>'
   return html
  }
 
@@ -815,7 +817,6 @@
  }
  function drawCore(){
   if(ui.current!=='core'||!ui.root)return
-  const oldStage=ui.root.querySelector('.evo-bracket-scroll'),scrollLeft=oldStage?.scrollLeft||0
   const offsets=Object.fromEntries(['.lab-tabs'].map(k=>[k,ui.root.querySelector(k)?.scrollLeft||0]))
   const previousFocus=document.activeElement
   const action=previousFocus?.closest('.evo-bracket [data-x]')?.dataset.x
@@ -826,9 +827,8 @@
    (C.error?'<p class="error" role="alert">'+esc(C.error)+'</p>':'')+(C.message?'<p role="status">'+esc(C.message)+'</p>':'')+(R.insideBracket?'':replayHtml())+body+'</div>'
   bindHall(ui.root.querySelector('.hall-room'))
   bindLabTabs(ui.root.querySelector('.lab-tabs'))
-  const stage=ui.root.querySelector('.evo-bracket-scroll')
+  const stage=ui.root.querySelector('.evo-bracket-frame')
   if(stage){
-   stage.scrollLeft=scrollLeft
    stage.addEventListener('keydown',event=>{
     const line=event.target.closest('.evo-routes [data-x]')
     if(!line||(event.key!=='Enter'&&event.key!==' '))return

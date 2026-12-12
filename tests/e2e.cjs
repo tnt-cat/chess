@@ -60,7 +60,9 @@ const local=!!process.env.CHESS_STATIC
   assert.deepEqual(data,[false,true,'Старт',true,false])
 
   // Trainer: solve a Lichess puzzle by clicking, then give up on the next one.
+  // «Задачи» opens the catalogue first (ChatGPT, PR #5): the warm-up starts the rated puzzles.
   await page.click('nav [data-a="puzzles"]')
+  await page.click('[data-x="warmup"]')
   await page.waitForFunction(()=>Screens._puzzle().state==='move')
   for(let i=0;i<8;i++){
    const s=await page.evaluate(()=>Screens._puzzle())
@@ -296,7 +298,7 @@ const local=!!process.env.CHESS_STATIC
    // Security: codes from the app — the key on screen, a code made from it, recovery codes shown once.
    await page.click('dialog [data-a="security"]')
    await page.waitForSelector('.account [data-x="totpstart"]')
-   assert.match(await page.innerText('.account-who'),/Тестер/,'the login only on the own security screen')
+   assert.match(await page.innerText('.security-identity'),/Тестер/,'the login only on the own security screen')
    await page.click('[data-x="totpstart"]');await page.waitForSelector('#acc-on-code')
    const secret=fromBase32(await page.innerText('.account-codes'))
    await page.fill('#acc-on-code',await totp(secret,step()-1));await page.click('[data-x="totpon"]')
@@ -326,12 +328,12 @@ const local=!!process.env.CHESS_STATIC
    assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
    assert.deepEqual(await page.evaluate(async()=>[(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status,(await Backend.request('/api/sandbox')).status]),[403,200])
    // Friends: found by the exact id (the owner has no nick), asked; the owner accepts.
-   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('text=Пока никого.')
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('.friend-empty')
    await page.fill('#fr-q',String(ownerId));await page.press('#fr-q','Enter')
    await page.waitForSelector('.friend-list.found [data-x="add-'+ownerId+'"]')
    await page.click('.friend-list.found [data-x="add-'+ownerId+'"]')
    await page.waitForSelector('.friend-list.found >> text=Заявка отправлена')
-   assert.match(await page.innerText('.friends'),/Отправленные[\s\S]*id \d{8}/)
+   assert.match(await page.innerText('.friends'),/Отправленные[\s\S]*ID \d{8}/)
    // Admin panel: only the owner has it; he finds «Слон_42» and blocks it — that account cannot sign in.
    await page.click('nav [data-a="account"]');await page.waitForSelector('[data-x="totpoff"]')
    assert.equal(await page.locator('[data-x="admin"]').count(),0)
@@ -342,7 +344,7 @@ const local=!!process.env.CHESS_STATIC
    assert.match(await page.innerText('.friend-list'),/Слон_42/)
    await page.click('.friend-list [data-x^="add-"]')
    await page.waitForSelector('.friends h2:has-text("Друзья")')
-   assert.match(await page.innerText('.friends'),/Друзья\s+Слон_42/)
+   assert.match(await page.innerText('.friends'),/Друзья[\s\S]*Слон_42/)
    await page.click('nav [data-a="account"]');await page.click('[data-x="admin"]')
    await page.waitForSelector('.admin-users li')
    await page.fill('#adm-q','слон');await page.press('#adm-q','Enter')
@@ -352,7 +354,7 @@ const local=!!process.env.CHESS_STATIC
    await page.click('.admin-users [data-x^="block-"]')
    await page.waitForSelector('.admin-users li.blocked [data-x^="unblock-"]')
    assert.match(await page.innerText('.admin'),/заблокировано 1/)
-   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('text=Пока никого.')
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('.friend-empty')
    await openProfile();await page.click('dialog [data-a="logout"]');await page.waitForSelector('#gate #acc-login')
    await page.fill('#acc-login','Тестер');await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
    await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Аккаунт заблокирован')

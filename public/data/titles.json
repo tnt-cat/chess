@@ -1,0 +1,48 @@
+{
+ "about": "Каталог навыков, титулов и сеток из брифа v0.4 (§8–§10). Коды стабильны; названия сеток, кроме Apex, рабочие.",
+ "skills": [
+  {"code": "attack", "name": "Атака"},
+  {"code": "defense", "name": "Защита"},
+  {"code": "positional", "name": "Стратегия"},
+  {"code": "endgame", "name": "Эндшпиль"},
+  {"code": "opening", "name": "Дебюты"},
+  {"code": "conversion", "name": "Реализация преимущества"},
+  {"code": "survival", "name": "Выживание"},
+  {"code": "tactical", "name": "Тактика"},
+  {"code": "creativity", "name": "Креативность"},
+  {"code": "human", "name": "Имитация человека", "optional": true},
+  {"code": "speed", "name": "Скорость", "optional": true}
+ ],
+ "titles": [
+  {"code": "hunter", "name": "Hunter", "kind": "single", "skills": ["attack"]},
+  {"code": "guardian", "name": "Guardian", "kind": "single", "skills": ["defense"]},
+  {"code": "oracle", "name": "Oracle", "kind": "single", "skills": ["tactical"]},
+  {"code": "architect", "name": "Architect", "kind": "single", "skills": ["positional"]},
+  {"code": "finisher", "name": "Finisher", "kind": "single", "skills": ["endgame"]},
+  {"code": "pioneer", "name": "Pioneer", "kind": "single", "skills": ["opening"]},
+  {"code": "phoenix", "name": "Phoenix", "kind": "single", "skills": ["survival"]},
+  {"code": "chaos", "name": "Chaos", "kind": "single", "skills": ["creativity"]},
+  {"code": "dominator", "name": "Dominator", "kind": "single", "skills": ["conversion"]},
+  {"code": "berserker", "name": "Berserker", "kind": "combined", "skills": ["attack", "tactical"]},
+  {"code": "bastion", "name": "Bastion", "kind": "combined", "skills": ["defense", "positional"]},
+  {"code": "sentinel", "name": "Sentinel", "kind": "combined", "skills": ["defense", "tactical"]},
+  {"code": "trickster", "name": "Trickster", "kind": "combined", "skills": ["tactical", "creativity"]},
+  {"code": "war-machine", "name": "War Machine", "kind": "combined", "skills": ["attack", "conversion"]},
+  {"code": "mastermind", "name": "Mastermind", "kind": "combined", "skills": ["positional", "tactical", "creativity"]},
+  {"code": "immortal", "name": "Immortal", "kind": "combined", "skills": ["defense", "survival", "endgame"]},
+  {"code": "sovereign", "name": "Sovereign", "kind": "combined", "skills": ["attack", "defense", "positional", "endgame", "opening", "conversion", "survival", "tactical", "creativity"]},
+  {"code": "main-champion", "name": "Main Tournament Champion", "kind": "special", "skills": []},
+  {"code": "alpha-prime", "name": "Alpha Prime", "kind": "special", "skills": []},
+  {"code": "absolute-alpha", "name": "Absolute Alpha", "kind": "special", "skills": []},
+  {"code": "apex-sovereign", "name": "Apex Sovereign", "kind": "special", "skills": [], "legendary": true}
+ ],
+ "brackets": [
+  {"code": "START", "name": "Старт", "nameStatus": "approved", "losses": 0, "display": true, "description": "Первый раунд: все боты без поражений, сильные по посеву против слабых. Не отдельная сетка — проигравший уходит в Нижнюю 1."},
+  {"code": "UB", "name": "Apex · Высшая", "nameStatus": "approved", "losses": 0, "description": "Высшая сетка: боты без поражений. Лучший выходит в финал."},
+  {"code": "LB1", "name": "Рубеж", "nameStatus": "approved", "losses": 1, "description": "Рубеж (нижняя сетка 1): одно поражение."},
+  {"code": "LB2", "name": "Глубина", "nameStatus": "approved", "losses": 2, "description": "Глубина (нижняя сетка 2): два поражения. Третье поражение — выбывание из главного турнира и дорога в Recovery."},
+  {"code": "LB3", "name": "Нижняя 3", "nameStatus": "approved", "losses": 3, "optional": true, "description": "Дополнительная нижняя сетка, включается настройкой."},
+  {"code": "FINAL", "name": "Финал за Альфу", "nameStatus": "approved", "losses": null, "description": "Лучшие из Глубины и Рубежа играют до выбывания одного, выживший — с лучшим из Apex. Победитель — Альфа поколения."},
+  {"code": "REC", "name": "Recovery", "nameStatus": "approved", "losses": null, "description": "Recovery Arena: новая версия каждого выбывшего, матч с оригиналом, лучшие — в швейцарку. Не сетка, в главный турнир не возвращает."}
+ ]
+}

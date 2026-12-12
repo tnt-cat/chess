@@ -1,0 +1,418 @@
+// The site's server inside the browser: a Web Worker running chess_lab.wasm (our Rust engine,
+// Evolution Core and Sandbox). Technical part (Claude). Used by core/backend.js when the site
+// is served without our server. Messages: {id, method, path, body} → {id, status, body}.
+// Where the lab lives (docs/api/accounts.md): the owner's lab is in the cloud (/api/cloud/lab), one device runs it
+// and the others watch («viewer»); everyone else has Sandbox only, kept in this browser's IndexedDB ("chess-sandbox").
+// Only one tab of a browser runs the lab.
+// With 2+ threads the games are played by helpers (core/lab-helper.js), one per thread.
+// Device power and statistics: GET/POST /local/power (kept in IndexedDB "chess-device").
+'use strict'
+const encoder=new TextEncoder(),decoder=new TextDecoder()
+let wasm=null,module=null,lab='closed',labError='',timer=null,lastSave=0
+
+function call(request){
+ const bytes=encoder.encode(request),ptr=wasm.chess_alloc(bytes.length)
+ try{
+  new Uint8Array(wasm.memory.buffer,ptr,bytes.length).set(bytes)
+  const at=wasm.chess_call(ptr,bytes.length),length=wasm.chess_result_len()
+  const answer=JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer,at,length)))
+  if(!answer.ok)throw new Error(answer.error)
+  return answer
+ }finally{wasm.chess_free(ptr,bytes.length)}
+}
+const now=()=>call('clock\n'+Date.now())
+
+async function load(){
+ const response=await fetch('chess_lab.wasm',{credentials:'same-origin'})
+ if(!response.ok)throw new Error('chess_lab.wasm: '+response.status)
+ try{module=await WebAssembly.compileStreaming(response.clone())}catch{module=await WebAssembly.compile(await response.arrayBuffer())}
+ wasm=(await WebAssembly.instantiate(module,{})).exports
+}
+
+// ---- this device: threads and statistics (not part of the lab files)
+const CORES=Math.max(1,Math.min(32,Number(self.navigator?.hardwareConcurrency)||1))
+const BREAK_MS=30000,DAYS=60
+let power={threads:Math.max(1,Math.floor(CORES/2)),name:deviceName()}
+let stats={days:{},breaks:[]}
+function deviceName(){
+ const ua=String(self.navigator?.userAgent||'')
+ const os=/Android/.test(ua)?'Android':/iPhone|iPad/.test(ua)?'iPhone/iPad':/Windows/.test(ua)?'Windows':/Mac OS/.test(ua)?'Mac':/Linux/.test(ua)?'Linux':'Устройство'
+ const browser=/Edg\//.test(ua)?'Edge':/Firefox\//.test(ua)?'Firefox':/Chrome\//.test(ua)?'Chrome':/Safari\//.test(ua)?'Safari':''
+ return (os+(browser?' · '+browser:'')).slice(0,40)
+}
+let deviceDb=null
+function device(){
+ return deviceDb??=new Promise((resolve,reject)=>{
+  const r=indexedDB.open('chess-device',1)
+  r.onupgradeneeded=()=>r.result.createObjectStore('kv')
+  r.onsuccess=()=>resolve(r.result)
+  r.onerror=()=>reject(r.error)
+ })
+}
+async function deviceGet(key){
+ const d=await device()
+ return new Promise(resolve=>{const r=d.transaction('kv','readonly').objectStore('kv').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>resolve(undefined)})
+}
+async function devicePut(key,value){
+ const d=await device()
+ return new Promise(resolve=>{const tx=d.transaction('kv','readwrite');tx.objectStore('kv').put(value,key);tx.oncomplete=resolve;tx.onerror=()=>resolve()})
+}
+async function loadDevice(){
+ try{
+  const p=await deviceGet('power'),st=await deviceGet('stats')
+  if(p&&Number.isInteger(p.threads))power.threads=Math.max(1,Math.min(CORES,p.threads))
+  if(p&&typeof p.name==='string'&&p.name.trim())power.name=p.name.trim().slice(0,40)
+  if(st&&typeof st==='object'&&st.days&&Array.isArray(st.breaks))stats=st
+ }catch{}
+}
+const today=()=>new Date().toISOString().slice(0,10)
+function day(){
+ const d=stats.days[today()]??={ms:0,game:0,task:0,match:0,arena:0,sandbox:0}
+ return d
+}
+function countDone(done){
+ if(!done)return
+ const d=day()
+ for(const k of ['game','task','match','arena','sandbox'])d[k]+=Number(done[k])||0
+}
+// Computing time: a beat every 5 s while the lab works; a long silence means the browser stopped it.
+let lastBeat=0,statsDirty=false
+function beat(working){
+ const t=Date.now()
+ if(working){
+  if(lastBeat){
+   const gap=t-lastBeat
+   if(gap>BREAK_MS){stats.breaks.push({from:new Date(lastBeat).toISOString(),to:new Date(t).toISOString()});stats.breaks=stats.breaks.slice(-30)}
+   else day().ms+=gap
+  }
+  lastBeat=t
+ }else lastBeat=0
+ statsDirty=true
+}
+function saveStats(){
+ if(!statsDirty)return
+ statsDirty=false
+ const keys=Object.keys(stats.days).sort()
+ for(const k of keys.slice(0,Math.max(0,keys.length-DAYS)))delete stats.days[k]
+ devicePut('stats',stats)
+}
+setInterval(()=>{beat(working());saveStats()},5000)
+
+// ---- helpers: one per thread when there are 2+ threads
+let helpers=[],idle=[],queue=[],answers=[],inFlight=new Map()
+const working=()=>lab==='open'&&(busy||inFlight.size>0)
+let busy=false
+function startHelpers(){
+ for(const h of helpers)h.terminate()
+ helpers=[];idle=[];queue=[];answers=[];inFlight=new Map()
+ const n=power.threads>1?power.threads:0
+ if(lab==='open')call('lab_helpers\n'+n)
+ for(let i=0;i<n;i++){
+  const h=new Worker('lab-helper.js')
+  h.postMessage({module})
+  h.onmessage=e=>{
+   const {key,result,failed}=e.data||{},job=inFlight.get(key)
+   if(!job||job.helper!==h)return
+   inFlight.delete(key)
+   if(failed)queue.push([key,job.job]);else answers.push([key,result??null])
+   idle.push(h);pump();schedule(10)
+  }
+  h.onerror=e=>{e.preventDefault?.();labError='Помощник остановился';startHelpers();schedule()}
+  helpers.push(h);idle.push(h)
+ }
+}
+function pump(){
+ while(idle.length&&queue.length){
+  const h=idle.pop(),[key,job]=queue.shift()
+  inFlight.set(key,{helper:h,job})
+  h.postMessage({key,job})
+ }
+}
+
+// ---- IndexedDB: one store, file name → text. Visitors' Sandbox; the owner's lab before the cloud ("chess-lab")
+// is not opened any more (the owner started over in the cloud).
+const LOCAL_DB='chess-sandbox'
+function db(){
+ return new Promise((resolve,reject)=>{
+  const r=indexedDB.open(LOCAL_DB,1)
+  r.onupgradeneeded=()=>r.result.createObjectStore('files')
+  r.onsuccess=()=>resolve(r.result)
+  r.onerror=()=>reject(r.error)
+ })
+}
+let dbPromise=null
+async function readFiles(){
+ const d=await (dbPromise??=db())
+ return new Promise((resolve,reject)=>{
+  const files={},tx=d.transaction('files','readonly'),cursor=tx.objectStore('files').openCursor()
+  cursor.onsuccess=()=>{const c=cursor.result;if(c){if(typeof c.value==='string')files[String(c.key)]=c.value;c.continue()}}
+  tx.oncomplete=()=>resolve(files)
+  tx.onerror=()=>reject(tx.error)
+ })
+}
+async function writeFiles(list){
+ if(!list.length)return
+ const d=await (dbPromise??=db())
+ await new Promise((resolve,reject)=>{
+  const tx=d.transaction('files','readwrite'),store=tx.objectStore('files')
+  for(const [name,text] of list)store.put(text,name)
+  tx.oncomplete=resolve
+  tx.onerror=()=>reject(tx.error)
+ })
+}
+// Copies what the lab changed to IndexedDB, or (owner) to the list for the next cloud save.
+let saving=Promise.resolve()
+function save(){
+ if(lab!=='open')return
+ const files=call('lab_changed').files
+ if(!files.length)return
+ if(access==='owner')for(const [name,text] of files)pendingCloud.set(name,text)
+ else saving=saving.then(()=>writeFiles(files)).catch(e=>{labError='Не удалось сохранить: '+e.message})
+}
+
+// ---- the owner's lab in the cloud: files are gzip+base64, the device holding the lease writes
+const CLOUD_EVERY=60000,VIEW_EVERY=30000
+let access='visitor',elsewhere=null,cloudError='',savedAt=0,viewedAt=0,deviceId=''
+const pendingCloud=new Map(),cloudTexts=new Map(),cloudTimes=new Map()
+let cloudSaving=null
+const cloudDevice=()=>(power.name.replace(/[\u0000-\u001f<>]/g,'').trim().slice(0,33)||'Устройство')+' #'+deviceId
+async function cloud(path,body){
+ const init={method:body?'POST':'GET',cache:'no-store',credentials:'same-origin'}
+ if(body){init.headers={'Content-Type':'application/json'};init.body=JSON.stringify(body)}
+ const r=await fetch(path,init)
+ let data={};try{data=await r.json()}catch{}
+ return [r.status,data]
+}
+async function gzip64(text){
+ const bytes=new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer())
+ let out='';for(let i=0;i<bytes.length;i+=0x8000)out+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000))
+ return btoa(out)
+}
+function gunzip64(data){
+ const bin=atob(data),bytes=new Uint8Array(bin.length)
+ for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i)
+ return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
+}
+async function whoAmI(){
+ try{const [s,d]=await cloud('/api/account/me');return s===200&&d?.role==='owner'?'owner':'visitor'}catch{return 'visitor'}
+}
+// The cloud files (only those changed since the last download are fetched again) and the lease holder.
+async function cloudFiles(){
+ const [s,list]=await cloud('/api/cloud/lab')
+ if(s!==200)throw new Error(list.error||'облако: '+s)
+ const names=(list.files||[]).map(f=>f.name)
+ for(const name of [...cloudTexts.keys()])if(!names.includes(name)){cloudTexts.delete(name);cloudTimes.delete(name)}
+ const stale=(list.files||[]).filter(f=>cloudTimes.get(f.name)!==f.updatedAt||!cloudTexts.has(f.name))
+ for(let i=0;i<stale.length;i+=4)await Promise.all(stale.slice(i,i+4).map(async f=>{
+  const [st,d]=await cloud('/api/cloud/lab/file/'+encodeURIComponent(f.name))
+  if(st!==200)throw new Error(d.error||'облако: '+st)
+  cloudTexts.set(f.name,await gunzip64(d.data));cloudTimes.set(f.name,d.updatedAt)
+ }))
+ return {files:Object.fromEntries(cloudTexts),lease:list.lease}
+}
+// null when this device holds the lease now, else the name of the device that does.
+async function lease(force){
+ const [s,d]=await cloud('/api/cloud/lab/lease',{device:cloudDevice(),...(force?{force:true}:{})})
+ if(s===200)return null
+ if(s===409)return d.lease?.device||'другое устройство'
+ throw new Error(d.error||'облако: '+s)
+}
+// Another device took the lab: this one stops and only watches; its unsaved changes are dropped.
+function lost(device){
+ access='viewer';elsewhere=device;lab='viewer';pendingCloud.clear();viewedAt=0
+ clearTimeout(timer);timer=null;busy=false;beat(false)
+ for(const h of helpers)h.terminate()
+ helpers=[];idle=[];queue=[];answers=[];inFlight=new Map()
+}
+// Sends the changed files (at most 50 and ~6 MB per request); with nothing to send, keeps the lease.
+function flushCloud(){
+ if(access!=='owner'||lab!=='open')return Promise.resolve()
+ return cloudSaving??=(async()=>{
+  try{
+   save()
+   const batch=[...pendingCloud]
+   if(!batch.length){const other=await lease(false);if(other)lost(other);return}
+   let chunk=[],size=0
+   const send=async()=>{
+    if(!chunk.length)return true
+    const [s,d]=await cloud('/api/cloud/lab/files',{device:cloudDevice(),files:chunk.map(([name,data])=>({name,data}))})
+    if(s===409){lost(elsewhere||'другое устройство');return false}
+    if(s!==200)throw new Error(d.error||'облако: '+s)
+    chunk=[];size=0;return true
+   }
+   for(const [name,text] of batch){
+    const data=await gzip64(text)
+    if(data.length>1900000)throw new Error('файл '+name+' слишком большой для облака')
+    if(chunk.length>=50||size+data.length>6000000)if(!(await send()))return
+    chunk.push([name,data]);size+=data.length
+   }
+   if(!(await send()))return
+   for(const [name,text] of batch)if(pendingCloud.get(name)===text)pendingCloud.delete(name)
+   cloudError='';savedAt=Date.now()
+  }catch(e){cloudError='Облако: '+e.message}
+  finally{cloudSaving=null}
+ })()
+}
+setInterval(()=>{if(access==='owner')flushCloud()},CLOUD_EVERY)
+
+// ---- only one tab may run the lab (Web Locks); the lock is held while this worker lives
+async function lock(){
+ // A tab that has just restarted its lab (after logging in) may still hold the lock for a moment.
+ for(let i=0;i<8;i++){if(await tryLock())return true;await new Promise(r=>setTimeout(r,250))}
+ return false
+}
+function tryLock(){
+ if(!self.navigator?.locks)return Promise.resolve(true)
+ return new Promise(resolve=>{
+  navigator.locks.request('chess-lab',{ifAvailable:true},held=>{
+   resolve(!!held)
+   return held?new Promise(()=>{}):undefined
+  }).catch(()=>resolve(false))
+ })
+}
+
+async function openLab(){
+ if(!(await lock())){lab='busy';return}
+ await loadDevice()
+ const index=await (await fetch('../data/puzzles/index.json')).json()
+ const puzzles={'index.json':JSON.stringify(index)}
+ const names=(index.buckets||[]).map(b=>b.file).filter(f=>/^r\d{4}\.json$/.test(f))
+ await Promise.all(names.map(async f=>{const r=await fetch('../data/puzzles/'+f);if(r.ok)puzzles[f]=await r.text()}))
+ // Start positions of the arenas Positional, Conversion and Survival (may be missing: those arenas then say so).
+ const evals={}
+ const evalIndex=await fetch('../data/evals/index.json').then(r=>r.ok?r.text():null).catch(()=>null)
+ if(evalIndex){
+  evals['index.json']=evalIndex
+  let list=[];try{list=JSON.parse(evalIndex).files.map(f=>f.file).filter(f=>/^(positional|conversion|survival)\.json$/.test(f))}catch{}
+  await Promise.all(list.map(async f=>{const r=await fetch('../data/evals/'+f);if(r.ok)evals[f]=await r.text()}))
+ }
+ labData={puzzles,evals}
+ access=await whoAmI()
+ if(access==='owner'){
+  deviceId=await deviceGet('id')
+  if(typeof deviceId!=='string'||!/^[0-9a-f]{4}$/.test(deviceId)){deviceId=[...crypto.getRandomValues(new Uint8Array(2))].map(x=>x.toString(16).padStart(2,'0')).join('');await devicePut('id',deviceId)}
+  await openCloud(false)
+ }else{
+  now()
+  call('lab_open\n'+JSON.stringify({files:await readFiles(),...labData}))
+  run()
+ }
+}
+let labData=null
+function run(){lab='open';startHelpers();save();schedule()}
+// The owner's lab: runs here when the lease is free (or taken with force), otherwise opens to watch.
+async function openCloud(force){
+ const other=await lease(force)
+ const {files}=await cloudFiles()
+ now()
+ call('lab_open\n'+JSON.stringify({files,...labData}))
+ viewedAt=Date.now();cloudError=''
+ if(other){lost(other);return}
+ // The running lab keeps its files itself; the copy is needed only to watch.
+ cloudTexts.clear();cloudTimes.clear()
+ access='owner';elsewhere=null;pendingCloud.clear()
+ run()
+}
+// Watching: the latest saved state, at most every 30 s.
+async function refreshView(){
+ if(lab!=='viewer'||Date.now()-viewedAt<VIEW_EVERY)return
+ viewedAt=Date.now()
+ try{
+  const {files,lease:held}=await cloudFiles()
+  now();call('lab_open\n'+JSON.stringify({files,...labData}))
+  if(held)elsewhere=held.device;cloudError=''
+ }catch(e){cloudError='Облако: '+e.message}
+}
+
+// ---- the lab works between messages: one unit at a time, or handing games to the helpers
+function schedule(delay=0){if(!timer&&lab==='open')timer=setTimeout(step,delay)}
+function step(){
+ timer=null
+ try{
+  now()
+  if(answers.length){call('lab_answer\n'+JSON.stringify(answers));answers=[]}
+  const r=call('lab_tick\n1')
+  busy=r.busy
+  countDone(r.done)
+  if(!busy){queue=[];beat(false)}else if(!lastBeat)beat(true)
+  for(const j of r.jobs||[])if(!inFlight.has(j[0])&&!queue.some(q=>q[0]===j[0]))queue.push(j)
+  pump()
+  if(Date.now()-lastSave>2000||!busy){lastSave=Date.now();save();if(!busy&&pendingCloud.size)flushCloud()}
+  // With helpers: wait for their answers, unless the tick moved on without asking for games.
+  if(busy&&(!helpers.length||(!r.jobs?.length&&!inFlight.size&&!queue.length)))schedule()
+ }catch(e){labError=e.message}
+}
+
+async function local(method,path,body){
+ // Before the page restarts this worker (logging in or out) and when the page is hidden: save to the cloud now.
+ if(path==='/local/flush'&&method==='POST'){await flushCloud();return [200,{saved:!pendingCloud.size}]}
+ if(path==='/local/close'&&method==='POST'){
+  await flushCloud()
+  if(access==='owner'&&lab==='open')await cloud('/api/cloud/lab/lease',{device:cloudDevice(),take:false}).catch(()=>{})
+  lab='closed';return [200,{closed:true}]
+ }
+ // The owner moves the running lab to this device.
+ if(path==='/local/cloud'&&method==='POST'){
+  if(access!=='viewer')return [409,{error:'Лаборатория уже работает здесь'}]
+  try{await openCloud(true)}catch(e){return [502,{error:'Облако: '+e.message}]}
+  return [200,{access}]
+ }
+ if(path!=='/local/power')return [404,{error:'not found'}]
+ if(method==='POST'){
+  let data={};try{data=JSON.parse(body||'{}')}catch{return [400,{error:'bad json'}]}
+  if(data.threads!==undefined){
+   const t=Number(data.threads)
+   if(!Number.isInteger(t)||t<1||t>CORES)return [400,{error:'threads: 1–'+CORES}]
+   if(t!==power.threads){power.threads=t;if(lab==='open'){startHelpers();schedule()}}
+  }
+  if(data.name!==undefined){
+   const n=String(data.name).replace(/\s+/g,' ').trim()
+   if(!n||n.length>40)return [400,{error:'name: 1–40'}]
+   power.name=n
+  }
+  await devicePut('power',power)
+ }
+ return [200,{threads:power.threads,cores:CORES,name:power.name,helpers:helpers.length,queue:queue.length,inFlight:inFlight.size,working:working(),stats}]
+}
+
+// Moves and review need only the module; the lab also needs puzzles and saved files.
+const loaded=load()
+const ready=loaded.then(async()=>{
+ now()
+ try{await openLab()}catch(e){lab='failed';labError=e.message}
+})
+
+const isLab=path=>/^\/api\/(lab|sandbox)(\/|$|\?)/.test(path)
+
+self.onmessage=async e=>{
+ const {id,method,path,body}=e.data||{}
+ let status=500,answer={error:'Движок в браузере не запустился'}
+ try{
+  await loaded
+  if(isLab(String(path)))await ready
+  if(typeof path!=='string'||path.length>512||typeof body!=='string')throw new Error('bad request')
+  if(path.startsWith('/local/')){
+   await ready
+   ;[status,answer]=await local(method,path,body)
+  }else if(isLab(path)&&lab==='viewer'&&method!=='GET'){
+   status=409;answer={error:'Лаборатория работает на устройстве «'+elsewhere+'»',elsewhere}
+  }else if(isLab(path)&&access==='visitor'&&method==='POST'&&/^\/api\/lab\//.test(path)){
+   status=403;answer={error:'Evolution Core — только для владельца'}
+  }else if(isLab(path)&&lab!=='open'&&lab!=='viewer'){
+   status=503
+   answer={error:lab==='busy'?'Лаборатория уже открыта в другой вкладке этого браузера':'Лаборатория не открылась'+(labError?': '+labError:'')}
+  }else{
+   if(lab==='viewer'&&isLab(path))await refreshView()
+   now()
+   const r=call('api\n'+String(method).replace(/\s/g,'')+'\n'+path.replace(/\s/g,'')+'\n'+body)
+   status=r.status;answer=r.body
+   if(path==='/api/ready'&&answer&&typeof answer==='object'){answer.labState=lab;if(labError)answer.labError=labError}
+   if(path.split('?')[0]==='/api/lab'&&answer&&typeof answer==='object'){
+    answer.access=access
+    if(access!=='visitor')answer.cloud={device:elsewhere,error:cloudError||null,savedAt:savedAt||null,unsaved:pendingCloud.size}
+   }
+   if(isLab(path)&&method==='POST'){save();schedule();if(access==='owner')flushCloud()}
+  }
+ }catch(err){answer={error:String(err?.message||err)}}
+ self.postMessage({id,status,body:answer})
+}

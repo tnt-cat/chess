@@ -159,11 +159,12 @@ export async function totp(secret,step){
  const n=((h[o]&127)<<24)|(h[o+1]<<16)|(h[o+2]<<8)|h[o+3]
  return String(n%1000000).padStart(6,'0')
 }
-async function totpOk(secret,code,now){
- if(!/^[0-9]{6}$/.test(code||''))return false
+// The time step the code belongs to (±30 s), or 0. A step not after `used` is refused: each code works once.
+async function totpStep(secret,code,now,used=0){
+ if(!/^[0-9]{6}$/.test(code||''))return 0
  const step=Math.floor(now/30)
- for(const s of [step-1,step,step+1])if(same(await totp(secret,s),code))return true
- return false
+ for(const s of [step-1,step,step+1])if(s>used&&same(await totp(secret,s),code))return s
+ return 0
 }
 
 // ---------------------------------------------------------------- limits
@@ -268,7 +269,13 @@ async function failed(ctx,u){
 }
 // A 6-digit code from the app, or a one-time recovery code (used up).
 async function secondStep(ctx,u,code){
- if(code.length===6)return totpOk(await unseal(ctx.env,u.totp),code,ctx.now)
+ if(code.length===6){
+  const step=await totpStep(await unseal(ctx.env,u.totp),code,ctx.now,u.totp_step||0)
+  if(!step)return false
+  // Only if no other request took this step meanwhile.
+  const r=await ctx.db.prepare('UPDATE users SET totp_step=? WHERE id=? AND totp_step<?').bind(step,u.id,step).run()
+  return (r.meta?.changes??1)>0
+ }
  const list=JSON.parse(u.recovery||'[]'),h=await hmac(ctx.env.PEPPER,'recovery:'+code)
  const i=list.findIndex(x=>same(x,h))
  if(i<0)return false
@@ -338,10 +345,11 @@ async function totpEnable(ctx){
  const u=await user(ctx),b=await body(ctx,MAX_ACCOUNT_BODY)
  if(!u.totp_pending)refuse(409,'Сначала начните подключение')
  const secret=await unseal(ctx.env,u.totp_pending)
- if(!(await totpOk(secret,b.code,ctx.now)))refuse(400,'Неверный код')
+ const step=await totpStep(secret,b.code,ctx.now)
+ if(!step)refuse(400,'Неверный код')
  const codes=Array.from({length:8},()=>[...random(10)].map(x=>'abcdefghijkmnpqrstuvwxyz23456789'[x&31]).join(''))
  const hashes=await Promise.all(codes.map(c=>hmac(ctx.env.PEPPER,'recovery:'+c)))
- await ctx.db.prepare('UPDATE users SET totp=?, totp_pending=NULL, recovery=? WHERE id=?').bind(u.totp_pending,JSON.stringify(hashes),u.id).run()
+ await ctx.db.prepare('UPDATE users SET totp=?, totp_pending=NULL, recovery=?, totp_step=? WHERE id=?').bind(u.totp_pending,JSON.stringify(hashes),step,u.id).run()
  return answer(200,{totp:true,recovery:codes})
 }
 async function totpDisable(ctx){

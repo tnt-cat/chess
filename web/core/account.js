@@ -31,7 +31,8 @@ const Account=(()=>{
 
  async function call(path,body){
   if(typeof location!=='undefined'&&location.protocol==='file:')throw Object.assign(new Error('Аккаунты работают только на сайте'),{status:0})
-  const init={method:body?'POST':'GET',cache:'no-store',credentials:'same-origin'}
+  // A hanging network must not leave the front door (core/gate.js) blank: give up after 15 s.
+  const init={method:body?'POST':'GET',cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(15000)}
   if(body){init.headers={'Content-Type':'application/json'};init.body=JSON.stringify(body)}
   let response
   try{response=await fetch(path,init)}catch{throw Object.assign(new Error('Нет связи с сайтом'),{status:0})}

@@ -161,7 +161,7 @@ const Screens=(()=>{
  }
 
  // ---------- Account (core/account.js, docs/api/accounts.md) ----------
- const ACC={mode:'login',busy:false,setup:null,recovery:null,captchaKey:null,captcha:'',widget:null}
+ const ACC={mode:'login',password:false,busy:false,setup:null,recovery:null,captchaKey:null,captcha:'',widget:null}
  // Cloudflare Turnstile («я не робот»): its script is loaded only here, only when the site has a key.
  let turnstile=null
  function loadTurnstile(){
@@ -199,7 +199,7 @@ const Screens=(()=>{
  const val=id=>root?.querySelector('#'+id)?.value??''
  function accountMsg(text,ok){const m=root?.querySelector('#acc-msg');if(m){m.textContent=text;m.className=ok?'note':'error'}}
  // Inside the gate (core/gate.js) the screen is the site's front door.
- const accountHead=()=>'<div class="screen-head"><h1>'+(root?.id==='gate'?'Chess':'Аккаунт')+'</h1></div>'
+ const accountHead=()=>'<div class="screen-head"><h1>'+(root?.id==='gate'?'Chess':'Безопасность')+'</h1></div>'
 
  const ENTRY_ARROWS={ArrowLeft:-1,ArrowRight:1,ArrowUp:-8,ArrowDown:8}
  let entryGame=null
@@ -360,19 +360,16 @@ const Screens=(()=>{
   }
   let html='<div class="screen account">'+accountHead()
   {
-   const owner=who.role==='owner'
-   html+='<p class="account-who">Вы вошли: <b>'+esc(who.nick||who.login)+'</b>'+(owner?' · владелец':'')+' · id <b>'+esc(who.id)+'</b></p><div class="account-cards">'+
-    '<div class="card"><h2>Ник</h2><p>'+(who.nick?'Ваш ник: <b>'+esc(who.nick)+'</b>':'Ника пока нет: друзья найдут вас по id')+'</p>'+
-    field('acc-nick','Ник ('+(owner?'любой свободный':'от '+Account.NICK_MIN+' символов, у каждого свой')+')','text','nickname','',who.nick||'')+b('nick','Сохранить ник','option')+
-    (owner?field('acc-id','id','number','off','min="1" max="99999999"',String(who.id??''))+b('setid','Сменить id','option'):'')+'</div>'+
+   // Security of one's own account (the nick, id and «Выйти» are in the profile).
+   html+='<p class="account-who">Вход по логину <b>'+esc(who.login)+'</b> — его видите только вы.</p><div class="account-cards">'+
     '<div class="card"><h2>Коды из приложения</h2>'
    if(ACC.recovery)html+='<p>Коды восстановления. Сохраните — больше не покажутся:</p><pre class="account-codes">'+ACC.recovery.map(esc).join('\n')+'</pre>'+b('codesfile','Скачать файлом','option')+b('recoverydone','Сохранил','primary')
    else if(who.totp)html+='<p>Включены.</p>'+field('acc-off-code','Код или код восстановления','text','one-time-code')+b('totpoff','Выключить','option danger')
    else if(ACC.setup)html+='<p>Ключ для приложения (Google Authenticator, Aegis, 2FAS):</p><pre class="account-codes">'+esc(ACC.setup.secret.replace(/(.{4})/g,'$1 ').trim())+'</pre>'+
     '<p><a href="'+esc(ACC.setup.uri)+'">Открыть в приложении</a></p>'+field('acc-on-code','Код из приложения','text','one-time-code','inputmode="numeric"')+b('totpon','Включить','primary')
    else html+='<p>Выключены.</p>'+b('totpstart','Подключить','option')
-   html+='</div><div class="card"><h2>Пароль</h2>'+field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
-    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','option')+'</div></div>'+b('logout','Выйти','option')
+   html+='</div><div class="card"><h2>Пароль</h2>'+(ACC.password?field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
+    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','primary'):b('passwordopen','Сменить пароль','option'))+'</div></div>'
   }
   root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
  }
@@ -393,7 +390,7 @@ const Screens=(()=>{
  }
  screens.account={
   async open(){
-   ACC.mode='login';ACC.setup=null;ACC.recovery=null;ACC.busy=false;removeCaptcha()
+   ACC.mode='login';ACC.password=false;ACC.setup=null;ACC.recovery=null;ACC.busy=false;removeCaptcha()
    try{await Account.me();ACC.captchaKey=(await Account.config().catch(()=>({}))).captcha||null}
    catch(e){if(current==='account')root.innerHTML='<div class="screen account">'+accountHead()+'<p class="error">'+esc(e.message)+'</p></div>';return}
    drawAccount()
@@ -427,12 +424,11 @@ const Screens=(()=>{
      }
      if(ACC.captchaKey&&!ACC.captcha)return accountMsg('Пройдите проверку «я не робот»',false)
      return accountDo(()=>Account.register(val('acc-new-login').trim(),val('acc-new-pass'),ACC.captcha))
-    case 'nick':return accountDo(()=>Account.setNick(val('acc-nick')),'Ник сохранён')
-    case 'setid':return accountDo(()=>Account.setId(val('acc-id')),'id изменён')
+    case 'passwordopen':ACC.password=true;drawAccount();return root.querySelector('#acc-old')?.focus()
     case 'logout':return accountDo(()=>Account.logout())
     case 'password':
      if(val('acc-next')!==val('acc-next2'))return accountMsg('Пароли не совпадают',false)
-     return accountDo(()=>Account.changePassword(val('acc-old'),val('acc-next')),'Пароль изменён')
+     return accountDo(async()=>{await Account.changePassword(val('acc-old'),val('acc-next'));ACC.password=false},'Пароль изменён')
     case 'totpstart':return accountDo(async()=>{ACC.setup=await Account.totpStart()})
     case 'totpon':return accountDo(async()=>{ACC.recovery=(await Account.totpEnable(val('acc-on-code'))).recovery;ACC.setup=null})
     case 'totpoff':return accountDo(()=>Account.totpDisable(val('acc-off-code')),'Коды выключены')

@@ -91,21 +91,25 @@ test('Authenticator app codes and recovery codes',async()=>{
  assert.match(start.body.uri,/^otpauth:\/\/totp\/Chess:boss_1\?secret=[A-Z2-7]{32}&issuer=Chess/)
  const secret=decode(start.body.secret),step=Math.floor(Date.now()/30000)
  assert.equal((await a.call('POST','/api/account/totp/enable',{code:'000000'===await worker.totp(secret,step)?'111111':'000000'})).status,400)
- const on=await a.call('POST','/api/account/totp/enable',{code:await worker.totp(secret,step)})
+ // Codes of the previous, current and next 30 s are accepted, each only once (enable — previous, login — current,
+ // turning off — next).
+ const on=await a.call('POST','/api/account/totp/enable',{code:await worker.totp(secret,step-1)})
  assert.equal(on.status,200);assert.equal(on.body.recovery.length,8)
  assert(!JSON.stringify(e.DB.raw.prepare('SELECT * FROM users').get()).includes(start.body.secret),'the secret is stored encrypted')
  const b=site(e)
  const need=await b.call('POST','/api/account/login',{login:'boss_1',key:key('a')})
  assert.equal(need.status,401);assert.equal(need.body.need,'totp');assert.equal(need.set,null,'no session without the code')
  assert.equal((await b.call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:'123456'===await worker.totp(secret,step)?'654321':'123456'})).status,401)
+ assert.equal((await b.call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:await worker.totp(secret,step-1)})).status,401,'a used code')
  assert.equal((await b.call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:await worker.totp(secret,step)})).status,200)
+ assert.equal((await site(e).call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:await worker.totp(secret,step)})).status,401,'seen by someone else: no second login')
  // A recovery code works once.
  const r=on.body.recovery[0]
  assert.equal((await site(e).call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:r})).status,200)
  assert.equal((await site(e).call('POST','/api/account/login',{login:'boss_1',key:key('a'),code:r})).status,401)
  // Known answer of RFC 6238 (SHA-1, 8 digits there; the last 6 here): 59 s → 94287082.
  assert.equal(await worker.totp(new TextEncoder().encode('12345678901234567890'),1),'287082')
- assert.equal((await b.call('POST','/api/account/totp/disable',{code:await worker.totp(secret,step)})).status,200)
+ assert.equal((await b.call('POST','/api/account/totp/disable',{code:await worker.totp(secret,step+1)})).status,200)
  assert.equal((await b.call('GET','/api/account/me')).body.totp,false)
 })
 

@@ -25,7 +25,7 @@ function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
- const bot=isBot(c), label=bot?(game?.labBot?escapeText(game.labBot.name):'Chess Engine'):(game?.mode||mode)==='bot'?escapeText(me.name):names[c]
+ const bot=isBot(c), label=bot?(game?.labBot?escapeText(game.labBot.name):'Chess Engine'):(game?.mode||mode)==='bot'?escapeText(shownName()):names[c]
  return avatar(bot)+'<div><strong>'+label+(!bot&&game?.mode==='bot'?ProfileView.flag(me.country):'')+'</strong><small>'+ (bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
@@ -56,6 +56,10 @@ $('#brand').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$(
 const escapeText=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const me=read('player',{name:'Игрок',country:'',avatar:'n',created:new Date().toLocaleDateString('ru')})
 save('player',me)
+// The account (core/account.js) on the site in the internet: its public nick and id are the profile's name and id;
+// the login stays private. Without accounts (our own server) the name is the local one, as before.
+const account=()=>typeof Account!=='undefined'&&Account.known()?.login?Account.known():null
+const shownName=()=>account()?(account().nick||'Без ника'):me.name
 const face=()=>'<span class="face">'+(ProfileView.allowedImage.test(me.avatarImage||'')?'<img alt="" src="'+me.avatarImage+'">':piece(/^[pnbrqk]$/.test(me.avatar)?me.avatar:'n','w'))+'</span>'
 const modeOfRecord=g=>{
  const minutes=(g.initial+40*(g.inc||0))/60000
@@ -137,7 +141,7 @@ let labBot=null
 // After logging in through the front door (core/gate.js): the main menu.
 document.addEventListener('chess-gate',e=>{if(e.detail?.open){dialog.close();screen='menu';shownScreen=null;render()}})
 function render(){
- document.querySelector('.profile').innerHTML=face()+escapeText(me.name)
+ document.querySelector('.profile').innerHTML=face()+escapeText(shownName())
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':navOf[screen]||'playmenu')))
  document.body.classList.toggle('noMotion',!prefs.speed)
  const playing=screen==='play'&&!!game
@@ -409,7 +413,10 @@ function profile(){
   return '<dl class="profile-metrics'+(compact?' compact':'')+'">'+items.map(([label,n])=>'<div><dt>'+pcIcon(symbols[label])+'<span>'+label+'</span></dt><dd>'+n+'</dd></div>').join('')+'</dl>'
  }
  const split=(label,x)=>metrics([[label,ProfileView.total(x)],['Победы',x.win],['Ничьи',x.draw],['Поражения',x.loss]])
- modal('Профиль','<div class="profile-cover">'+face()+'<div><h3>'+escapeText(me.name)+' '+ProfileView.flag(me.country)+'</h3><small>С '+escapeText(me.created)+'</small></div>'+btn('edit','Изменить','option')+'</div>'+
+ // Own profile: «Изменить», «Безопасность» and «Выйти». Profiles of other people (with friends) show the id, not these.
+ const acc=account()
+ modal('Профиль','<div class="profile-cover">'+face()+'<div><h3>'+escapeText(shownName())+' '+ProfileView.flag(me.country)+'</h3><small>'+(acc?'id '+escapeText(acc.id)+' · ':'')+'С '+escapeText(me.created)+'</small></div>'+
+  '<div class="profile-own">'+btn('edit','Изменить','option')+(acc?btn('security','Безопасность','option')+btn('logout','Выйти','option'):'')+'</div></div>'+
   metrics([['Рейтинг задач',stats.puzzles.rating],['Решено задач',stats.puzzles.solved],['Всего партий',stats.games.total],['С ботами',stats.games.vsBot]],true)+
   '<h3>Контроль времени</h3><div class="profile-modes">'+cards+'</div><small>Сетевой Elo появится после запуска онлайна.</small>'+
   '<h3>Активность против ботов</h3>'+ProfileView.chart(window,day.day,btn)+
@@ -421,9 +428,28 @@ function profile(){
 }
 function editProfile(){
  pendingAvatar=null
- modal('Изменить профиль','<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label><fieldset class="flag-picker"><legend>Флаг</legend>'+ProfileView.countryPicker(me.country)+'</fieldset><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
+ const acc=account(),owner=acc?.role==='owner'
+ modal('Изменить профиль',(acc?'<label>Ник ('+(owner?'любой свободный':'от '+Account.NICK_MIN+' символов, у каждого свой')+')<input id="nickname" maxlength="20" autocomplete="nickname" value="'+escapeText(acc.nick||'')+'"></label>'+
+   (owner?'<label>id<input id="accountId" type="number" min="1" max="99999999" value="'+escapeText(acc.id)+'"></label>':''):
+   '<label>Никнейм<input id="nickname" maxlength="28" value="'+escapeText(me.name)+'"></label>')+'<p id="nickStatus" class="error" role="status"></p><fieldset class="flag-picker"><legend>Флаг</legend>'+ProfileView.countryPicker(me.country)+'</fieldset><label>Аватар<select id="avatar">'+Object.entries({n:'Конь',q:'Ферзь',k:'Король',r:'Ладья',b:'Слон',p:'Пешка'}).map(([k,v])=>'<option value="'+k+'" '+(me.avatar===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
   '<label>Своя картинка<input type="file" id="customAvatar" accept="image/png,image/jpeg,image/webp"></label><p id="avatarStatus" role="status"></p>'+
   btn('resetAvatar','Вернуть фигуру','option')+btn('saveProfile','Сохранить','primary'))
+}
+
+// The nick and (owner) the id are saved on the site first: a taken or forbidden nick keeps the dialog open.
+async function saveProfile(){
+ const acc=account(),status=$('#nickStatus'),button=dialog.querySelector('[data-a="saveProfile"]')
+ if(acc){
+  const nick=$('#nickname').value.trim(),id=$('#accountId')?.value
+  button.disabled=true;status.textContent=''
+  try{
+   if(nick&&nick!==(acc.nick||''))await Account.setNick(nick)
+   if(id&&Number(id)!==acc.id)await Account.setId(Number(id))
+  }catch(e){if(status.isConnected)status.textContent=e.message;button.disabled=false;return}
+  button.disabled=false
+  me.name=Account.known()?.nick||me.name
+ }else me.name=$('#nickname').value.trim()||'Игрок'
+ me.country=dialog.querySelector('[name="country"]:checked')?.value||'';me.avatar=$('#avatar').value;if(pendingAvatar!==null)me.avatarImage=pendingAvatar;save('player',me);render();profile()
 }
 
 function settings(){
@@ -464,7 +490,9 @@ document.addEventListener('click',async e=>{
  case 'analysis':dialog.close();if(game&&(game.result||game.imported)){screen='play';showResult=false;reviewOpen=true;break}return modal('Анализ','<p>Открой завершённую партию или загрузи запись для разбора.</p>'+btn('archive','Из истории','option')+btn('io','PGN / FEN','option'))
  case 'edit':return editProfile()
  case 'resetAvatar':pendingAvatar='';dialog.querySelector('[data-a="saveProfile"]').disabled=false;$('#customAvatar').value='';$('#avatarStatus').textContent='Будет показана фигура.';return
- case 'saveProfile':me.name=$('#nickname').value.trim()||'Игрок';me.country=dialog.querySelector('[name="country"]:checked')?.value||'';me.avatar=$('#avatar').value;if(pendingAvatar!==null)me.avatarImage=pendingAvatar;save('player',me);render();return profile()
+ case 'saveProfile':return saveProfile()
+ case 'security':dialog.close();screen='account';break
+ case 'logout':{dialog.close();Account.logout().catch(e=>alert(e.message));return}
  case 'custom':time=-1;break
  case 'unbot':labBot=null;break
  case 'retryBot':botError='';break

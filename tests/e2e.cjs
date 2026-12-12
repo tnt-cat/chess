@@ -28,6 +28,7 @@ const local=!!process.env.CHESS_STATIC
     await page.waitForTimeout(500)
    }
   }
+  const dialogButtons=()=>page.evaluate(()=>[...document.querySelectorAll('dialog .profile-own [data-a]')].map(x=>x.dataset.a).join(' '))
   const click=a=>page.locator('[data-a="'+a+'"]:visible').first().click(),sq=s=>page.locator('[data-s="'+s+'"]')
 
   await page.goto(base+'/')
@@ -225,36 +226,50 @@ const local=!!process.env.CHESS_STATIC
   }
 
   // Account: on the static site the accounts Worker answers (tests/static-server.cjs, as on Cloudflare);
-  // with our own server there are no accounts.
-  await page.click('nav [data-a="account"]')
-  // Logging out closes the site again.
-  if(local){await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-login');assert(await page.locator('header').isHidden())}
+  // with our own server there are no accounts. Nick, id and «Выйти» are in the profile; «Безопасность» has the
+  // codes from the app and the password.
+  const openProfile=async()=>{await page.click('header [data-a="profile"]');await page.waitForSelector('dialog .profile-cover')}
   if(!local){
+   await page.click('nav [data-a="account"]')
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
+   await openProfile()
+   assert.equal(await dialogButtons(),'edit','without accounts: no id, «Безопасность» or «Выйти»')
+   await page.keyboard.press('Escape')
   }else{
+   // Logging out (profile → «Выйти») closes the site again.
+   await openProfile()
+   assert.equal(await dialogButtons(),'edit security logout')
+   await page.click('dialog [data-a="logout"]');await page.waitForSelector('#gate #acc-login');assert(await page.locator('header').isHidden())
    const {totp}=await import('../cloud/worker.mjs')
    const fromBase32=t=>{let bits='';for(const c of t.replace(/\s/g,''))bits+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')
     return Uint8Array.from({length:Math.floor(bits.length/8)},(_,i)=>parseInt(bits.slice(i*8,i*8+8),2))}
+   const step=()=>Math.floor(Date.now()/30000)
    const msg=()=>page.innerText('#acc-msg')
    await page.click('#gate [data-x="authview-register"]')
    await page.waitForSelector('#acc-new-login')
    await page.fill('#acc-new-login','Тестер');await page.fill('#acc-new-pass','пароль-123');await page.fill('#acc-new-pass2','пароль-12')
    await page.click('[data-x="register"]');assert.equal(await msg(),'Пароли не совпадают')
    await page.fill('#acc-new-pass2','пароль-123');await page.click('[data-x="register"]')
-   await page.click('nav [data-a="account"]')
-   await page.waitForSelector('text=Вы вошли: Тестер')
-   // The public nick: reserved words are refused, a free one is kept; the login stays the same.
-   await page.fill('#acc-nick','admin_ch');await page.click('[data-x="nick"]')
-   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Этот ник нельзя занять')
-   await page.fill('#acc-nick','Слон_42');await page.click('[data-x="nick"]')
-   await page.waitForSelector('text=Ваш ник: Слон_42')
-   assert.match(await page.innerText('.account-who'),/Вы вошли: Слон_42 · id \d{8}$/)
-   assert.equal(await page.locator('#acc-id').count(),0,'only the owner changes the id')
-   // Codes from the app: the key on screen, a code made from it, recovery codes shown once.
+   await page.waitForSelector('nav [data-a="playmenu"]')
+   // Profile: no nick yet — the id is shown; a reserved nick is refused, a free one is kept. The login is never shown.
+   await openProfile()
+   const cover=await page.innerText('dialog .profile-cover')
+   assert.match(cover,/Без ника/);assert.match(cover,/id \d{8}/);assert.doesNotMatch(cover,/Тестер/)
+   await page.click('dialog [data-a="edit"]')
+   assert.equal(await page.locator('#accountId').count(),0,'only the owner changes the id')
+   await page.fill('#nickname','admin_ch');await page.click('dialog [data-a="saveProfile"]')
+   await page.waitForFunction(()=>document.querySelector('#nickStatus')?.textContent==='Этот ник нельзя занять')
+   await page.fill('#nickname','Слон_42');await page.click('dialog [data-a="saveProfile"]')
+   await page.waitForSelector('dialog .profile-cover h3:has-text("Слон_42")')
+   assert.match(await page.innerText('header [data-a="profile"]'),/Слон_42/)
+   // Security: codes from the app — the key on screen, a code made from it, recovery codes shown once.
+   await page.click('dialog [data-a="security"]')
+   await page.waitForSelector('.account [data-x="totpstart"]')
+   assert.match(await page.innerText('.account-who'),/Тестер/,'the login only on the own security screen')
    await page.click('[data-x="totpstart"]');await page.waitForSelector('#acc-on-code')
    const secret=fromBase32(await page.innerText('.account-codes'))
-   await page.fill('#acc-on-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="totpon"]')
+   await page.fill('#acc-on-code',await totp(secret,step()-1));await page.click('[data-x="totpon"]')
    await page.waitForSelector('text=Коды восстановления')
    const codes=(await page.innerText('.account-codes')).trim().split('\n')
    assert.equal(codes.length,8)
@@ -263,18 +278,20 @@ const local=!!process.env.CHESS_STATIC
    const saved=require('node:fs').readFileSync(await file.path(),'utf8')
    assert(codes.every(c=>saved.includes(c))&&saved.includes('Логин: Тестер'))
    await page.click('[data-x="recoverydone"]');await page.waitForSelector('[data-x="totpoff"]')
-   await page.click('[data-x="logout"]');await page.waitForSelector('#gate #acc-login')
+   // Password: behind its own button.
+   await page.click('[data-x="passwordopen"]');await page.waitForSelector('#acc-old')
+   await openProfile();await page.click('dialog [data-a="logout"]');await page.waitForSelector('#gate #acc-login')
    // Login: wrong password, then the right one asks for the code.
    await page.fill('#acc-login','тестер');await page.fill('#acc-pass','не тот пароль');await page.click('[data-x="login"]')
    await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Неверный логин или пароль')
    await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
    await page.waitForSelector('#acc-code:visible')
-   await page.fill('#acc-code',await totp(secret,Math.floor(Date.now()/30000)));await page.click('[data-x="login"]')
-   await page.click('nav [data-a="account"]')
-   await page.waitForSelector('text=Вы вошли: Слон_42')
+   await page.fill('#acc-code',await totp(secret,step()+1));await page.click('[data-x="login"]')
+   await page.waitForSelector('nav [data-a="playmenu"]')
+   assert.match(await page.innerText('header [data-a="profile"]'),/Слон_42/)
    // The session is a cookie the page cannot read; it survives a reload.
    assert.equal(await page.evaluate(()=>document.cookie),'')
-   await page.reload();await page.click('nav [data-a="account"]');await page.waitForSelector('text=Вы вошли: Слон_42')
+   await page.reload();await page.waitForSelector('header [data-a="profile"]:has-text("Слон_42")')
    // Not the owner: the cloud lab is closed, Evolution Core cannot start, Sandbox works.
    assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
    assert.deepEqual(await page.evaluate(async()=>[(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status,(await Backend.request('/api/sandbox')).status]),[403,200])

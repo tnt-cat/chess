@@ -198,6 +198,10 @@ async function captcha(ctx,token){
  }catch{}
  if(!ok)refuse(400,'Проверка «я не робот» не пройдена, попробуйте ещё раз')
 }
+// Per account too: changing addresses does not help one account to search or spam more.
+async function perUser(ctx,u,what,max){
+ if(await overLimit(ctx,what+':user:'+u.id,max,600))refuse(429,'Слишком много попыток, подождите 10 минут',{'Retry-After':'600'})
+}
 async function guard(ctx,what,max){
  if(await overLimit(ctx,what+':ip:'+ctx.ip,max,600))refuse(429,'Слишком много попыток, подождите 10 минут',{'Retry-After':'600'})
 }
@@ -379,7 +383,7 @@ const publicView=u=>({id:u.public_id,nick:u.nick||null})
 async function friendsList(ctx){
  const u=await user(ctx)
  const {results}=await ctx.db.prepare('SELECT f.a,f.accepted,o.public_id,o.nick FROM friends f JOIN users o ON o.id=CASE WHEN f.a=? THEN f.b ELSE f.a END '+
-  'WHERE (f.a=? OR f.b=?) AND o.blocked=0 ORDER BY f.created_at DESC').bind(u.id,u.id,u.id).all()
+  'WHERE (f.a=? OR f.b=?) AND o.blocked=0 ORDER BY f.created_at DESC LIMIT 1000').bind(u.id,u.id,u.id).all()
  const pick=fn=>results.filter(fn).map(publicView)
  return answer(200,{friends:pick(r=>r.accepted),incoming:pick(r=>!r.accepted&&r.a!==u.id),outgoing:pick(r=>!r.accepted&&r.a===u.id)})
 }
@@ -388,6 +392,7 @@ async function friendsList(ctx){
 async function friendsFind(ctx){
  const u=await user(ctx)
  await guard(ctx,'find',60)
+ await perUser(ctx,u,'find',100)
  const q=(ctx.url.searchParams.get('q')||'').trim()
  if(!q||q.length>NICK_MAX||!NAME.test(q))refuse(400,'Ищите по нику или id')
  const o=/^[0-9]{1,8}$/.test(q)
@@ -405,6 +410,7 @@ async function friendState(ctx,me,other){
 async function friendsAdd(ctx){
  const u=await user(ctx)
  await guard(ctx,'friends',60)
+ await perUser(ctx,u,'friends',100)
  const b=await body(ctx,MAX_ACCOUNT_BODY),id=idOf(b.id)
  const o=await ctx.db.prepare('SELECT id,public_id,nick FROM users WHERE public_id=? AND blocked=0').bind(id).first()
  if(!o)refuse(404,'Никого не нашлось')
@@ -418,13 +424,17 @@ async function friendsAdd(ctx){
  const n=await ctx.db.prepare('SELECT SUM(accepted) AS friends, SUM(CASE WHEN accepted=0 AND a=? THEN 1 ELSE 0 END) AS asked FROM friends WHERE a=? OR b=?').bind(u.id,u.id,u.id).first()
  if((n?.friends||0)>=MAX_FRIENDS)refuse(409,'Не больше '+MAX_FRIENDS+' друзей')
  if((n?.asked||0)>=MAX_ASKED)refuse(409,'Слишком много заявок без ответа')
- await ctx.db.prepare('INSERT OR IGNORE INTO friends(a,b,accepted,created_at) VALUES(?,?,0,?)').bind(u.id,o.id,ctx.now).run()
- return answer(200,{...publicView(o),state:'outgoing'})
+ const r=await ctx.db.prepare('INSERT OR IGNORE INTO friends(a,b,accepted,created_at) VALUES(?,?,0,?)').bind(u.id,o.id,ctx.now).run()
+ if((r.meta?.changes??1)>0)return answer(200,{...publicView(o),state:'outgoing'})
+ // The other one asked at the same moment (one row per pair): that is a yes from both.
+ await ctx.db.prepare('UPDATE friends SET accepted=1 WHERE a=? AND b=?').bind(o.id,u.id).run()
+ return answer(200,{...publicView(o),state:await friendState(ctx,u.id,o.id)})
 }
 // {id}: removes a friend, takes back a request or turns one down.
 async function friendsRemove(ctx){
  const u=await user(ctx)
  await guard(ctx,'friends',60)
+ await perUser(ctx,u,'friends',100)
  const b=await body(ctx,MAX_ACCOUNT_BODY),id=idOf(b.id)
  const o=await ctx.db.prepare('SELECT id FROM users WHERE public_id=?').bind(id).first()
  if(o)await ctx.db.prepare('DELETE FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)').bind(u.id,o.id,o.id,u.id).run()

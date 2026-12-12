@@ -326,3 +326,62 @@ test('Friends: found by exact nick or id, a request, accepted, removed; blocked 
  for(let i=1;i<=50;i++)assert.equal((await ann.call('POST','/api/friends/add',{id:1000+i},{ip:'7.0.0.'+i})).status,200)
  assert.equal((await ann.call('POST','/api/friends/add',{id:1051},{ip:'7.0.1.1'})).status,409)
 })
+
+test('Attacks on friends and the admin panel are refused',async()=>{
+ const e=env(),ann=site(e),ben=site(e),eve=site(e)
+ for(const [s,l,ip] of [[ann,'ann_login','8.0.0.1'],[ben,'ben_login','8.0.0.2'],[eve,'eve_login','8.0.0.3']])
+  assert.equal((await s.call('POST','/api/account/register',{login:l,key:key(l[0])},{ip})).status,200)
+ const id=s=>e.DB.raw.prepare('SELECT public_id FROM users WHERE login=?').get(s).public_id
+ const annId=id('ann_login'),benId=id('ben_login'),eveId=id('eve_login')
+ await ann.call('POST','/api/friends/add',{id:benId});await ben.call('POST','/api/friends/add',{id:annId})
+ // Requests from another site (CSRF) or without Origin.
+ for(const origin of ['https://evil.example','null',''])
+  for(const [p,b] of [['/api/friends/add',{id:eveId}],['/api/friends/remove',{id:benId}],['/api/admin/block',{id:benId,blocked:true}]])
+   assert.equal((await ann.call('POST',p,b,{Origin:origin})).status,403,p+' from '+origin)
+ // Wrong methods.
+ assert.equal((await ann.call('POST','/api/friends',{})).status,405)
+ assert.equal((await ann.call('GET','/api/friends/add')).status,405)
+ assert.equal((await ann.call('GET','/api/admin/block')).status,405)
+ // Someone else's friendship: eve can only touch rows with herself.
+ assert.equal((await eve.call('POST','/api/friends/remove',{id:benId})).status,200)
+ assert.deepEqual((await ann.call('GET','/api/friends')).body.friends.map(f=>f.id),[benId],'eve did not break ann and ben')
+ // Not the owner: no admin, whatever is sent.
+ for(const s of [eve,site(e)]){
+  assert.notEqual((await s.call('GET','/api/admin/users')).status,200)
+  assert.notEqual((await s.call('POST','/api/admin/block',{id:benId,blocked:true})).status,200)
+ }
+ e.DB.raw.prepare("UPDATE users SET role='owner' WHERE login='ann_login'").run()
+ // A role in the body changes nothing.
+ assert.equal((await eve.call('POST','/api/account/nick',{nick:'Eve_the_spy',role:'owner'},{ip:'8.0.0.3'})).body.role,'user')
+ assert.equal((await eve.call('GET','/api/admin/users')).status,403)
+ // Bad input: no crash, no SQL.
+ for(const q of ["' OR 1=1 --",'%','a%','x'.repeat(21),'<script>','1;DROP TABLE users'])
+  assert.equal((await ann.call('GET','/api/admin/users?q='+encodeURIComponent(q))).status,400,q)
+ assert.deepEqual((await ann.call('GET','/api/admin/users?q=_')).body.users,[],'_ matches only _, not everyone')
+ for(const q of ["' OR 1=1 --",'%','<img src=x>','x'.repeat(21)])
+  assert.equal((await eve.call('GET','/api/friends/find?q='+encodeURIComponent(q))).status,400,q)
+ for(const page of ['-1','1.5','abc','100001','1e9'])assert.equal((await ann.call('GET','/api/admin/users?page='+page)).status,400,page)
+ for(const bad of [{id:-1},{id:0},{id:1e9},{id:1.5},{id:'1'},{id:null},{},{id:[benId]}]){
+  assert.equal((await eve.call('POST','/api/friends/add',bad,{ip:'8.1.0.1'})).status,400,JSON.stringify(bad))
+  assert.equal((await ann.call('POST','/api/admin/block',{...bad,blocked:true})).status,400,JSON.stringify(bad))
+ }
+ assert.equal((await ann.call('POST','/api/admin/block',{id:benId,blocked:'yes'})).status,400)
+ assert.equal((await eve.call('POST','/api/friends/add','{"id":',{ip:'8.1.0.2'})).status,400,'broken JSON')
+ assert.equal((await eve.call('POST','/api/friends/add',{id:benId,pad:'x'.repeat(5000)},{ip:'8.1.0.3'})).status,413)
+ assert.equal((await eve.call('POST','/api/friends/add','id='+benId,{ip:'8.1.0.4','Content-Type':'application/x-www-form-urlencoded'})).status,415)
+ assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM users').get().n,3,'the table is whole')
+ // Two people asking each other at the same moment become friends, with one row.
+ const [x,y]=await Promise.all([eve.call('POST','/api/friends/add',{id:benId},{ip:'8.2.0.1'}),ben.call('POST','/api/friends/add',{id:eveId},{ip:'8.2.0.2'})])
+ assert.equal(e.DB.raw.prepare('SELECT COUNT(*) AS n FROM friends WHERE (a=(SELECT id FROM users WHERE login=\'eve_login\') OR b=(SELECT id FROM users WHERE login=\'eve_login\'))').get().n,1)
+ assert(x.body.state==='friends'||y.body.state==='friends')
+ assert.deepEqual((await eve.call('GET','/api/friends')).body.friends.map(f=>f.id),[benId])
+ // Searching through ids: the limit stops it (per address and per account).
+ let last=0
+ for(let i=0;i<101;i++)last=(await eve.call('GET','/api/friends/find?q='+(10000000+i),undefined,{ip:'9.0.'+Math.floor(i/50)+'.'+i})).status
+ assert.equal(last,429,'one account, many addresses: still limited')
+ // A blocked owner's session cannot be faked: a blocked account is out everywhere.
+ e.DB.raw.prepare("UPDATE users SET blocked=1 WHERE login='ben_login'").run()
+ assert.equal((await ben.call('GET','/api/friends')).status,401)
+ assert.equal((await ben.call('POST','/api/friends/add',{id:annId},{ip:'8.3.0.1'})).status,401)
+ assert.equal((await eve.call('POST','/api/friends/add',{id:benId},{ip:'8.3.0.2'})).status,404,'nobody reaches a blocked one')
+})

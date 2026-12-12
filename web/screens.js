@@ -369,7 +369,8 @@ const Screens=(()=>{
     '<p><a href="'+esc(ACC.setup.uri)+'">Открыть в приложении</a></p>'+field('acc-on-code','Код из приложения','text','one-time-code','inputmode="numeric"')+b('totpon','Включить','primary')
    else html+='<p>Выключены.</p>'+b('totpstart','Подключить','option')
    html+='</div><div class="card"><h2>Пароль</h2>'+(ACC.password?field('acc-old','Старый пароль','password','current-password')+field('acc-next','Новый пароль','password','new-password')+
-    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','primary'):b('passwordopen','Сменить пароль','option'))+'</div></div>'
+    field('acc-next2','Новый ещё раз','password','new-password')+b('password','Сменить','primary'):b('passwordopen','Сменить пароль','option'))+'</div>'+
+    (who.role==='owner'?'<div class="card"><h2>Пользователи</h2>'+b('admin','Открыть','option')+'</div>':'')+'</div>'
   }
   root.innerHTML=html+'<p id="acc-msg" role="status"></p></div>'
  }
@@ -434,6 +435,92 @@ const Screens=(()=>{
     case 'totpoff':return accountDo(()=>Account.totpDisable(val('acc-off-code')),'Коды выключены')
     case 'codesfile':return codesFile()
     case 'recoverydone':ACC.recovery=null;return drawAccount()
+    case 'admin':return ctx.go('admin')
+   }
+  }
+ }
+
+ // ---------- Friends (Account.friends*): search by exact nick or id, requests, the list ----------
+ const FR={data:null,found:null,q:'',busy:false}
+ const who2=u=>'<b>'+(u.nick?esc(u.nick):'Без ника')+'</b> <span>id '+u.id+'</span>'
+ const STATE={friends:'В друзьях',outgoing:'Заявка отправлена',incoming:'Хочет в друзья',me:'Это вы'}
+ function drawFriends(){
+  if(current!=='friends'||!root)return
+  const d=FR.data,f=FR.found
+  const list=(title,items,buttons)=>items?.length?'<h2>'+title+'</h2><ul class="friend-list">'+items.map(u=>'<li>'+who2(u)+' '+buttons(u)+'</li>').join('')+'</ul>':''
+  let html='<div class="screen friends"><div class="screen-head"><h1>Друзья</h1></div>'+
+   '<form class="admin-search" data-friends-form>'+field('fr-q','Ник или id','search','off','',FR.q)+'<button type="submit" class="option">Найти</button></form>'
+  if(f)html+='<ul class="friend-list found"><li>'+who2(f)+' '+(f.state==='none'?b('add-'+f.id,'Добавить','primary'):f.state==='incoming'?b('add-'+f.id,'Принять','primary'):'<span>'+STATE[f.state]+'</span>')+'</li></ul>'
+  if(d){
+   html+=list('Заявки',d.incoming,u=>b('add-'+u.id,'Принять','primary')+b('remove-'+u.id,'Отклонить','option'))+
+    list('Друзья',d.friends,u=>b('remove-'+u.id,'Удалить','option danger'))+
+    list('Отправленные',d.outgoing,u=>b('remove-'+u.id,'Отменить','option'))
+   if(!d.friends.length&&!d.incoming.length&&!d.outgoing.length)html+='<p>Пока никого.</p>'
+  }
+  root.innerHTML=html+'<p id="fr-msg" role="status"></p></div>'
+ }
+ const frError=e=>{FR.busy=false;const m=root?.querySelector('#fr-msg');if(m){m.textContent=e.message;m.className='error'}}
+ async function frRun(fn){
+  if(FR.busy)return
+  FR.busy=true
+  try{await fn();FR.data=await Account.friends();FR.busy=false;drawFriends()}catch(e){frError(e)}
+ }
+ screens.friends={
+  async open(){FR.data=null;FR.found=null;FR.q='';FR.busy=false;drawFriends();await frRun(async()=>{})},
+  click(x,v){
+   switch(x){
+    case 'search':
+     FR.q=val('fr-q').trim()
+     if(!FR.q)return
+     return frRun(async()=>{FR.found=null;FR.found=await Account.friendsFind(FR.q)})
+    case 'add':return frRun(async()=>{const r=await Account.friendAdd(v);if(FR.found&&String(FR.found.id)===v)FR.found=r})
+    case 'remove':{
+     const u=[...(FR.data?.friends||[])].find(u=>String(u.id)===v)
+     if(u&&!confirm('Удалить '+(u.nick||'id '+u.id)+' из друзей?'))return
+     return frRun(async()=>{await Account.friendRemove(v);if(FR.found&&String(FR.found.id)===v)FR.found.state='none'})
+    }
+   }
+  }
+ }
+
+ // ---------- Admin panel: the owner lists and blocks accounts (Account.adminUsers / adminBlock) ----------
+ const ADM={q:'',page:0,data:null,busy:false}
+ const day=t=>new Date(t*1000).toISOString().slice(0,10)
+ function drawAdmin(){
+  if(current!=='admin'||!root)return
+  const d=ADM.data
+  let html='<div class="screen admin"><div class="screen-head"><h1>Пользователи</h1></div>'+
+   (d?'<p>Всего '+d.total+', заблокировано '+d.blocked+'</p>':'')+
+   '<form class="admin-search" data-admin-form>'+field('adm-q','id или ник','search','off','',ADM.q)+'<button type="submit" class="option">Найти</button></form>'
+  if(d){
+   html+=d.users.length?'<ul class="admin-users">'+d.users.map(u=>'<li class="'+(u.blocked?'blocked':'')+'"><b>'+(u.nick?esc(u.nick):'Без ника')+'</b> '+
+    '<span>id '+u.id+'</span> <span>'+day(u.created)+'</span> '+(u.role==='owner'?'<span>владелец</span>':
+    u.blocked?'<span>заблокирован</span> '+b('unblock-'+u.id,'Разблокировать','option'):b('block-'+u.id,'Заблокировать','option danger'))+'</li>').join('')+'</ul>':'<p>Никого не нашлось.</p>'
+   if(ADM.page>0)html+=b('admpage-'+(ADM.page-1),'‹ Назад','option')
+   if(d.more)html+=b('admpage-'+(ADM.page+1),'Дальше ›','option')
+  }
+  root.innerHTML=html+'<p id="adm-msg" role="status"></p></div>'
+ }
+ async function loadAdmin(){
+  if(ADM.busy)return
+  ADM.busy=true
+  try{ADM.data=await Account.adminUsers(ADM.q,ADM.page);ADM.busy=false;drawAdmin()}
+  catch(e){ADM.busy=false;const m=root?.querySelector('#adm-msg');if(m){m.textContent=e.message;m.className='error'}}
+ }
+ screens.admin={
+  async open(){ADM.q='';ADM.page=0;ADM.data=null;drawAdmin();await loadAdmin()},
+  click(x,v){
+   switch(x){
+    case 'admpage':ADM.page=Math.max(0,Number(v)||0);return loadAdmin()
+    case 'search':ADM.q=val('adm-q').trim();ADM.page=0;return loadAdmin()
+    case 'block':case 'unblock':{
+     const u=ADM.data?.users.find(u=>String(u.id)===v)
+     if(!u||ADM.busy)return
+     if(x==='block'&&!confirm('Заблокировать '+(u.nick||'id '+u.id)+'?'))return
+     ADM.busy=true
+     return Account.adminBlock(u.id,x==='block').then(r=>{ADM.busy=false;Object.assign(u,r);ADM.data.blocked+=x==='block'?1:-1;drawAdmin()},
+      e=>{ADM.busy=false;const m=root?.querySelector('#adm-msg');if(m){m.textContent=e.message;m.className='error'}})
+    }
    }
   }
  }
@@ -457,6 +544,8 @@ const Screens=(()=>{
   screens[current].click(i<0?x:x.slice(0,i),i<0?'':x.slice(i+1))
  })
  document.addEventListener('submit',e=>{
+  if(current==='admin'&&e.target.hasAttribute('data-admin-form')&&root?.contains(e.target)){e.preventDefault();return screens.admin.click('search')}
+  if(current==='friends'&&e.target.hasAttribute('data-friends-form')&&root?.contains(e.target)){e.preventDefault();return screens.friends.click('search')}
   if(current!=='account'||!root?.contains(e.target))return
   const mode=e.target.dataset.accountForm
   if(mode!=='login'&&mode!=='register')return

@@ -16,7 +16,7 @@ const local=!!process.env.CHESS_STATIC
   const errors=[]
   page.on('pageerror',e=>errors.push('pageerror: '+e.message))
   // Refusals of the accounts Worker (wrong password: 401) are answers, not errors; Chromium still logs them.
-  page.on('console',m=>{if(m.type()==='error'&&!(/^Failed to load resource/.test(m.text())&&/\/api\/(account|cloud)\//.test(m.location().url)))errors.push('console: '+m.text())})
+  page.on('console',m=>{if(m.type()==='error'&&!(/^Failed to load resource/.test(m.text())&&/\/api\/(account|cloud|admin|friends)([/?]|$)/.test(m.location().url)))errors.push('console: '+m.text())})
   page.setDefaultTimeout(20000)
   page.on('dialog',d=>d.accept()) // "replace the current game?" confirmations
   // Polls an async check in the page (waitForFunction does not wait for promises).
@@ -84,6 +84,7 @@ const local=!!process.env.CHESS_STATIC
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('nav [data-a="playmenu"]')
 
+  let ownerId=null
   // Static site: Evolution Core is the owner's only; the owner's lab runs in this browser and is kept in the cloud.
   if(local){
    await page.click('nav [data-a="core"]')
@@ -91,7 +92,8 @@ const local=!!process.env.CHESS_STATIC
    const refused=await page.evaluate(async()=>(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status)
    assert.equal(refused,403)
    await page.evaluate(()=>Account.register('Владелец_1','пароль-владельца'))
-   assert.equal((await page.evaluate(()=>Account.me())).role,'owner')
+   const boss=await page.evaluate(()=>Account.me())
+   assert.equal(boss.role,'owner');ownerId=boss.id
    await page.click('nav [data-a="home"]')
   }
 
@@ -233,6 +235,8 @@ const local=!!process.env.CHESS_STATIC
    await page.click('nav [data-a="account"]')
    await page.waitForSelector('.account .error')
    assert.match(await page.innerText('.account'),/только на сайте/)
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('#fr-msg.error')
+   assert.match(await page.innerText('#fr-msg'),/только на сайте/)
    await openProfile()
    assert.equal(await dialogButtons(),'edit','without accounts: no id, «Безопасность» or «Выйти»')
    await page.keyboard.press('Escape')
@@ -295,6 +299,39 @@ const local=!!process.env.CHESS_STATIC
    // Not the owner: the cloud lab is closed, Evolution Core cannot start, Sandbox works.
    assert.equal(await page.evaluate(async()=>(await fetch('/api/cloud/lab')).status),403)
    assert.deepEqual(await page.evaluate(async()=>[(await Backend.request('/api/lab/start',{method:'POST',body:'{}'})).status,(await Backend.request('/api/sandbox')).status]),[403,200])
+   // Friends: found by the exact id (the owner has no nick), asked; the owner accepts.
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('text=Пока никого.')
+   await page.fill('#fr-q',String(ownerId));await page.press('#fr-q','Enter')
+   await page.waitForSelector('.friend-list.found [data-x="add-'+ownerId+'"]')
+   await page.click('.friend-list.found [data-x="add-'+ownerId+'"]')
+   await page.waitForSelector('.friend-list.found >> text=Заявка отправлена')
+   assert.match(await page.innerText('.friends'),/Отправленные[\s\S]*id \d{8}/)
+   // Admin panel: only the owner has it; he finds «Слон_42» and blocks it — that account cannot sign in.
+   await page.click('nav [data-a="account"]');await page.waitForSelector('[data-x="totpoff"]')
+   assert.equal(await page.locator('[data-x="admin"]').count(),0)
+   await openProfile();await page.click('dialog [data-a="logout"]');await page.waitForSelector('#gate #acc-login')
+   await page.fill('#acc-login','Владелец_1');await page.fill('#acc-pass','пароль-владельца');await page.click('[data-x="login"]')
+   await page.waitForSelector('nav [data-a="playmenu"]')
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('.friends >> text=Заявки')
+   assert.match(await page.innerText('.friend-list'),/Слон_42/)
+   await page.click('.friend-list [data-x^="add-"]')
+   await page.waitForSelector('.friends h2:has-text("Друзья")')
+   assert.match(await page.innerText('.friends'),/Друзья\s+Слон_42/)
+   await page.click('nav [data-a="account"]');await page.click('[data-x="admin"]')
+   await page.waitForSelector('.admin-users li')
+   await page.fill('#adm-q','слон');await page.press('#adm-q','Enter')
+   await page.waitForFunction(()=>document.querySelectorAll('.admin-users li').length===1)
+   const row=await page.innerText('.admin-users li')
+   assert.match(row,/Слон_42/);assert.doesNotMatch(row,/Тестер/,'no logins in the panel')
+   await page.click('.admin-users [data-x^="block-"]')
+   await page.waitForSelector('.admin-users li.blocked [data-x^="unblock-"]')
+   assert.match(await page.innerText('.admin'),/заблокировано 1/)
+   await page.click('nav [data-a="friendlist"]');await page.waitForSelector('text=Пока никого.')
+   await openProfile();await page.click('dialog [data-a="logout"]');await page.waitForSelector('#gate #acc-login')
+   await page.fill('#acc-login','Тестер');await page.fill('#acc-pass','пароль-123');await page.click('[data-x="login"]')
+   await page.waitForFunction(()=>document.querySelector('#acc-msg')?.textContent==='Аккаунт заблокирован')
+   await page.fill('#acc-login','Владелец_1');await page.fill('#acc-pass','пароль-владельца');await page.click('[data-x="login"]')
+   await page.waitForSelector('nav [data-a="playmenu"]')
   }
   await page.click('nav [data-a="home"]')
 

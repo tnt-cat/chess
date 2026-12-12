@@ -27,7 +27,7 @@ const DEVICE=/^[^\u0000-\u001f<>]{1,40}$/
 export default {
  async fetch(request,env){
   const url=new URL(request.url)
-  if(!url.pathname.startsWith('/api/account/')&&!url.pathname.startsWith('/api/cloud/'))
+  if(!/^\/api\/(account|cloud|admin|friends)(\/|$)/.test(url.pathname))
    return env.ASSETS?env.ASSETS.fetch(request):answer(404,{error:'not found'})
   try{return await route(request,env,url)}
   catch(e){
@@ -70,6 +70,12 @@ async function route(request,env,url){
   case '/api/account/totp/start':return post(()=>totpStart(ctx))
   case '/api/account/totp/enable':return post(()=>totpEnable(ctx))
   case '/api/account/totp/disable':return post(()=>totpDisable(ctx))
+  case '/api/friends':return get(()=>friendsList(ctx))
+  case '/api/friends/find':return get(()=>friendsFind(ctx))
+  case '/api/friends/add':return post(()=>friendsAdd(ctx))
+  case '/api/friends/remove':return post(()=>friendsRemove(ctx))
+  case '/api/admin/users':return get(()=>adminUsers(ctx))
+  case '/api/admin/block':return post(()=>adminBlock(ctx))
   case '/api/cloud/lab':return get(()=>labList(ctx))
   case '/api/cloud/lab/files':return post(()=>labSave(ctx))
   case '/api/cloud/lab/lease':return post(()=>labLease(ctx))
@@ -213,7 +219,7 @@ async function startSession(ctx,userId){
 }
 async function user(ctx,required=true){
  const token=cookieOf(ctx.request)
- const row=token&&await ctx.db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?')
+ const row=token&&await ctx.db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.blocked=0')
   .bind(await sha256(token),ctx.now).first()
  if(!row&&required)refuse(401,'Нужно войти')
  return row||null
@@ -255,6 +261,8 @@ async function login(ctx){
   if(u)await failed(ctx,u)
   refuse(401,'Неверный логин или пароль')
  }
+ // Told only to whoever knows the password.
+ if(u.blocked)refuse(403,'Аккаунт заблокирован')
  if(u.totp){
   const code=codeOf(b.code)
   if(!code)return answer(401,{error:'Нужен код из приложения',need:'totp'})
@@ -362,13 +370,110 @@ async function totpDisable(ctx){
  return answer(200,{totp:false})
 }
 
-// ---------------------------------------------------------------- the owner's lab
+// ---------------------------------------------------------------- friends
+
+const MAX_FRIENDS=500,MAX_ASKED=50
+const idOf=v=>Number.isInteger(v)&&v>=1&&v<=99999999?v:refuse(400,'id: число от 1 до 99999999')
+const publicView=u=>({id:u.public_id,nick:u.nick||null})
+// {friends, incoming, outgoing}: [{id, nick}]; blocked accounts are left out.
+async function friendsList(ctx){
+ const u=await user(ctx)
+ const {results}=await ctx.db.prepare('SELECT f.a,f.accepted,o.public_id,o.nick FROM friends f JOIN users o ON o.id=CASE WHEN f.a=? THEN f.b ELSE f.a END '+
+  'WHERE (f.a=? OR f.b=?) AND o.blocked=0 ORDER BY f.created_at DESC').bind(u.id,u.id,u.id).all()
+ const pick=fn=>results.filter(fn).map(publicView)
+ return answer(200,{friends:pick(r=>r.accepted),incoming:pick(r=>!r.accepted&&r.a!==u.id),outgoing:pick(r=>!r.accepted&&r.a===u.id)})
+}
+// One account by its exact nick (any case) or id: {id, nick, state} — state: friends | incoming | outgoing | none | me.
+// Exact only (no lists): nobody can page through all the accounts.
+async function friendsFind(ctx){
+ const u=await user(ctx)
+ await guard(ctx,'find',60)
+ const q=(ctx.url.searchParams.get('q')||'').trim()
+ if(!q||q.length>NICK_MAX||!NAME.test(q))refuse(400,'Ищите по нику или id')
+ const o=/^[0-9]{1,8}$/.test(q)
+  ?await ctx.db.prepare('SELECT id,public_id,nick FROM users WHERE (public_id=? OR nick_key=?) AND blocked=0 ORDER BY public_id=? DESC').bind(Number(q),q.toLowerCase(),Number(q)).first()
+  :await ctx.db.prepare('SELECT id,public_id,nick FROM users WHERE nick_key=? AND blocked=0').bind(q.toLowerCase()).first()
+ if(!o)refuse(404,'Никого не нашлось')
+ return answer(200,{...publicView(o),state:await friendState(ctx,u.id,o.id)})
+}
+async function friendState(ctx,me,other){
+ if(me===other)return 'me'
+ const r=await ctx.db.prepare('SELECT a,accepted FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)').bind(me,other,other,me).first()
+ return !r?'none':r.accepted?'friends':r.a===me?'outgoing':'incoming'
+}
+// {id}: asks to be friends, or accepts when the other one has asked. {id, nick, state}.
+async function friendsAdd(ctx){
+ const u=await user(ctx)
+ await guard(ctx,'friends',60)
+ const b=await body(ctx,MAX_ACCOUNT_BODY),id=idOf(b.id)
+ const o=await ctx.db.prepare('SELECT id,public_id,nick FROM users WHERE public_id=? AND blocked=0').bind(id).first()
+ if(!o)refuse(404,'Никого не нашлось')
+ const state=await friendState(ctx,u.id,o.id)
+ if(state==='me')refuse(400,'Это вы')
+ if(state==='incoming'){
+  await ctx.db.prepare('UPDATE friends SET accepted=1 WHERE a=? AND b=?').bind(o.id,u.id).run()
+  return answer(200,{...publicView(o),state:'friends'})
+ }
+ if(state!=='none')return answer(200,{...publicView(o),state})
+ const n=await ctx.db.prepare('SELECT SUM(accepted) AS friends, SUM(CASE WHEN accepted=0 AND a=? THEN 1 ELSE 0 END) AS asked FROM friends WHERE a=? OR b=?').bind(u.id,u.id,u.id).first()
+ if((n?.friends||0)>=MAX_FRIENDS)refuse(409,'Не больше '+MAX_FRIENDS+' друзей')
+ if((n?.asked||0)>=MAX_ASKED)refuse(409,'Слишком много заявок без ответа')
+ await ctx.db.prepare('INSERT OR IGNORE INTO friends(a,b,accepted,created_at) VALUES(?,?,0,?)').bind(u.id,o.id,ctx.now).run()
+ return answer(200,{...publicView(o),state:'outgoing'})
+}
+// {id}: removes a friend, takes back a request or turns one down.
+async function friendsRemove(ctx){
+ const u=await user(ctx)
+ await guard(ctx,'friends',60)
+ const b=await body(ctx,MAX_ACCOUNT_BODY),id=idOf(b.id)
+ const o=await ctx.db.prepare('SELECT id FROM users WHERE public_id=?').bind(id).first()
+ if(o)await ctx.db.prepare('DELETE FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)').bind(u.id,o.id,o.id,u.id).run()
+ return answer(200,{id,state:'none'})
+}
+
+// ---------------------------------------------------------------- admin panel (the owner)
 
 async function owner(ctx){
  const u=await user(ctx)
  if(u.role!=='owner')refuse(403,'Только для владельца')
  return u
 }
+const ADMIN_PAGE=50
+// Accounts, newest first; q: an id (exact) or the start of a nick. Logins are private: not even here.
+async function adminUsers(ctx){
+ await owner(ctx)
+ await guard(ctx,'admin',300)
+ const q=(ctx.url.searchParams.get('q')||'').trim(),page=Number(ctx.url.searchParams.get('page')||0)
+ if(q.length>NICK_MAX||(q&&!NAME.test(q)))refuse(400,'Ищите по id или нику')
+ if(!Number.isInteger(page)||page<0||page>10000)refuse(400,'bad page')
+ // A nick has only letters, digits, _ and -; _ is a LIKE wildcard, so it is escaped.
+ const prefix=q.toLowerCase().replace(/_/g,'!_')+'%'
+ let where='',args=[]
+ if(/^[0-9]{1,8}$/.test(q)){where="WHERE public_id=? OR nick_key LIKE ? ESCAPE '!'";args=[Number(q),prefix]}
+ else if(q){where="WHERE nick_key LIKE ? ESCAPE '!'";args=[prefix]}
+ const {results}=await ctx.db.prepare('SELECT public_id,nick,role,blocked,created_at FROM users '+where+' ORDER BY id DESC LIMIT ? OFFSET ?')
+  .bind(...args,ADMIN_PAGE+1,page*ADMIN_PAGE).all()
+ const total=await ctx.db.prepare('SELECT COUNT(*) AS n, SUM(blocked) AS b FROM users').first()
+ return answer(200,{users:results.slice(0,ADMIN_PAGE).map(r=>({...publicView(r),role:r.role,blocked:!!r.blocked,created:r.created_at})),
+  more:results.length>ADMIN_PAGE,total:total?.n||0,blocked:total?.b||0})
+}
+// {id, blocked: true|false}. Owners are not blocked (the owner is set in .github/workflows/owner.yml).
+async function adminBlock(ctx){
+ const me=await owner(ctx)
+ await guard(ctx,'admin',300)
+ const b=await body(ctx,MAX_ACCOUNT_BODY)
+ if(!Number.isInteger(b.id)||b.id<1||b.id>99999999||typeof b.blocked!=='boolean')refuse(400,'{id, blocked}')
+ const u=await ctx.db.prepare('SELECT id,public_id,nick,role,blocked,created_at FROM users WHERE public_id=?').bind(b.id).first()
+ if(!u)refuse(404,'Нет пользователя с таким id')
+ if(u.role==='owner'||u.id===me.id)refuse(400,'Владельца не заблокировать')
+ const steps=[ctx.db.prepare('UPDATE users SET blocked=? WHERE id=?').bind(b.blocked?1:0,u.id)]
+ if(b.blocked)steps.push(ctx.db.prepare('DELETE FROM sessions WHERE user_id=?').bind(u.id))
+ await ctx.db.batch(steps)
+ return answer(200,{...publicView(u),role:u.role,blocked:b.blocked,created:u.created_at})
+}
+
+// ---------------------------------------------------------------- the owner's lab
+
 async function labList(ctx){
  const u=await owner(ctx)
  const {results}=await ctx.db.prepare('SELECT name,size,updated_at FROM lab_files WHERE user_id=? ORDER BY name').bind(u.id).all()

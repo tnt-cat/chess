@@ -84,6 +84,15 @@ const Account=(()=>{
   setNick:async nick=>remember(await call('/api/account/nick',{nick:String(nick??'').trim()})),
   // The owner only: his own id, any free number.
   setId:async id=>remember(await call('/api/account/id',{id:Number(id)})),
+  // Friends: {friends, incoming, outgoing} of [{id, nick}]; find: exact nick or id → {id, nick, state}
+  // (state: friends | incoming | outgoing | none | me); add asks or accepts, remove ends/declines/takes back.
+  friends:()=>call('/api/friends'),
+  friendsFind:q=>call('/api/friends/find?'+new URLSearchParams({q:String(q??'').trim()})),
+  friendAdd:id=>call('/api/friends/add',{id:Number(id)}),
+  friendRemove:id=>call('/api/friends/remove',{id:Number(id)}),
+  // Admin panel, the owner only: {users:[{id,nick,role,blocked,created}], more, total, blocked}.
+  adminUsers:(q='',page=0)=>call('/api/admin/users?'+new URLSearchParams({q:String(q).trim(),page:String(page)})),
+  adminBlock:(id,blocked)=>call('/api/admin/block',{id:Number(id),blocked:!!blocked}),
   totpStart:()=>call('/api/account/totp/start',{}),
   totpEnable:async code=>{const r=await call('/api/account/totp/enable',{code:String(code??'').trim()});if(who)who.totp=true;return r},
   totpDisable:async code=>{const r=await call('/api/account/totp/disable',{code:String(code??'').trim()});if(who)who.totp=false;return r},

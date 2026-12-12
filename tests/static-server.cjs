@@ -1,6 +1,6 @@
 // A plain static file server for tests, like static hosting (Cloudflare): serves a folder,
 // adds the headers from its _headers file (only the "/*" block), 404 for anything else.
-// /api/account/* and /api/cloud/* go to the accounts Worker (cloud/worker.mjs) on a D1 stand-in in memory,
+// /api/account|cloud|admin|friends/* go to the accounts Worker (cloud/worker.mjs) on a D1 stand-in in memory,
 // as on Cloudflare. CHESS_TEST_OWNER=<login>: that login becomes the owner when it registers (only here; on the
 // site the owner is set by .github/workflows/owner.yml).
 //   node tests/static-server.cjs dist/site/public 3211
@@ -36,7 +36,7 @@ async function api(req,res){
  res.end(Buffer.from(await r.arrayBuffer()))
 }
 http.createServer((req,res)=>{
- if(/^\/api\/(account|cloud)\//.test(req.url))return api(req,res).catch(e=>{res.statusCode=500;res.end(String(e.message))})
+ if(/^\/api\/(account|cloud|admin|friends)([/?]|$)/.test(req.url))return api(req,res).catch(e=>{res.statusCode=500;res.end(String(e.message))})
  for(const [k,v] of Object.entries(headers))res.setHeader(k,v)
  let name=decodeURIComponent(new URL(req.url,'http://x').pathname)
  if(name.endsWith('/'))name+='index.html'

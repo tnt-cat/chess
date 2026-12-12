@@ -33,7 +33,7 @@ jobs:
       - name: Browser core and interface unit tests
         run: |
           for file in web/*.js web/core/*.js; do node --check "$file"; done
-          node --test tests/*.test.cjs
+          node --test tests/*.test.cjs tests/ui/*.test.cjs
       - name: Browser test
         run: |
           npm install --ignore-scripts --no-save --no-audit --no-fund playwright@1.56.1

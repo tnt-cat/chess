@@ -591,8 +591,8 @@
   if(C.overview.demo)return demoOnly
   const h=C.hall
   if(!h)return '<p>Загрузка…</p>'
-  const titles=['hunter','guardian','oracle','phoenix','main-champion','alpha-prime','absolute-alpha','sovereign']
-  const slots=[[8,77],[18.2,72.5],[28,68.8],[37.5,64.8],[62.5,64.8],[72,68.8],[81.8,72.5],[92,77]]
+  const titles=['hunter','guardian','oracle','phoenix','sovereign','main-champion','alpha-prime','absolute-alpha']
+  const slots=[[7.4,85],[16.4,82],[25.4,80.5],[34.4,79],[64,85],[73.1,82],[82.2,80],[91.1,79]]
   const hasAlphas=!!h.alphas.length,showAlphas=hasAlphas&&C.hallView==='alphas'
   const lastPage=Math.max(0,Math.ceil(h.alphas.length/slots.length)-1),page=Math.min(lastPage,C.hallPage)
   const exhibit=(id,name,art,[x,foot],hero=false)=>{
@@ -600,7 +600,7 @@
    const label='<span class="hall-plaque">'+esc(plaque)+'</span>'
    const figure='<img class="hall-figure" src="assets/hall/'+art+'.webp" alt="" draggable="false" decoding="async">'
    return b(id,figure+'<span class="hall-stand" aria-hidden="true">'+label+'</span>',
-    'hall-exhibit'+(hero?' hall-sovereign':''),'style="--x:'+x+'%;--foot:'+foot+'%" aria-label="'+esc(name)+'" aria-controls="hall-disclosure"')
+    'hall-exhibit'+(hero?' hall-sovereign':art==='sovereign'?' hall-skill-sovereign':''),'style="--x:'+x+'%;--foot:'+foot+'%" aria-label="'+esc(name)+'" aria-controls="hall-disclosure"')
   }
   const wings=showAlphas
    ? h.alphas.slice(page*slots.length,(page+1)*slots.length).map((e,i)=>{
@@ -609,14 +609,14 @@
    }).join('')
    : titles.map((code,i)=>{
     const title=catalog.titles.find(item=>item.code===code)
-    return title?exhibit('hallTitle-'+title.code,title.name,title.code==='sovereign'?'apex-sovereign':title.code,slots[i]):''
+    return title?exhibit('hallTitle-'+title.code,title.name,title.code,slots[i]):''
    }).join('')
   const browse=hasAlphas?'<div class="hall-collections">'+b('hallView-titles','Титулы','option','aria-pressed="'+!showAlphas+'"')+
    b('hallView-alphas','Альфы поколений','option','aria-pressed="'+showAlphas+'"')+'</div>':''
   const pagination=showAlphas&&lastPage?'<div class="hall-pages">'+(page?b('hallPage-'+(page-1),'Предыдущие','option'):'')+
    '<span>'+(page+1)+' / '+(lastPage+1)+'</span>'+(page<lastPage?b('hallPage-'+(page+1),'Следующие','option'):'')+'</div>':''
   return '<section class="hall-room" aria-label="Зал славы"><div class="hall-scene"><div class="hall-backdrop" aria-hidden="true"></div>'+
-   '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','sovereign',[50,90],true)+'</div>'+
+   '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','apex-sovereign',[51.2,94],true)+'</div>'+
    '<button class="hall-reset" type="button" title="Вернуться к общему виду (Esc)">Общий вид</button></section>'+
    browse+pagination+
    '<div id="hall-disclosure" aria-live="polite">'+hallExhibit(h)+'</div>'+
@@ -704,6 +704,21 @@
 
  // ---------- Alpha League (brief §10.3) ----------
 
+
+ function leagueScore(job,pair){
+  const first=pair.points?.[0],second=pair.points?.[1]
+  const measured=Number.isFinite(first)&&Number.isFinite(second)
+  const complete=measured&&(job.status==='finished'||(job.gamesPerPair>0&&pair.games?.length>=job.gamesPerPair))
+  const draw=complete&&first===second
+  const result=point=>complete&&!draw?(point===Math.max(first,second)?'win':'loss'):null
+  const bot=(id,point)=>{
+   const x=C.bots.find(entry=>entry.id===id)||{id,name:nameOf(id)}
+   return b('bot-'+id,botAvatar(x,true)+outcomeSide(nameOf(id),result(point)),'league-score-bot')
+  }
+  return '<div class="league-score">'+bot(pair.a||job.bots[0],first)+
+   '<span class="league-score-result"><strong>'+(measured?num(first,1)+' : '+num(second,1):'—')+'</strong>'+
+   (draw?'<span aria-label="Ничья" title="Ничья">'+pcIcon('draw')+'</span>':'')+'</span>'+bot(pair.b,second)+'</div>'
+ }
  function leagueHtml(){
   if(C.overview.demo)return demoOnly
   const h=C.hall
@@ -727,7 +742,7 @@
    return '<article class="lab-card league-report"><div class="league-report-head"><strong>'+esc(nameOf(j.bots[0]))+'</strong><span>'+esc(j.id)+' · '+esc(st(j.status))+'</span></div>'+
     '<div class="timeline-counts"><span>Партий на соперника <b>'+esc(j.gamesPerPair)+'</b></span><span>Узлов <b>'+esc(j.nodes)+'</b></span></div>'+
     (j.status==='running'?'<progress value="'+done+'" max="'+total+'" aria-label="Ход лиги"></progress>':'')+
-    '<div class="league-pairs">'+j.pairs.map(p=>'<div>'+botLink(p.b,nameOf(p.b))+'<strong>'+num(p.points[0],1)+' : '+num(p.points[1],1)+'</strong></div>').join('')+'</div></article>'
+    '<div class="league-pairs">'+j.pairs.map(pair=>leagueScore(j,pair)).join('')+'</div></article>'
   }).join(''):'<p>Лиг пока нет.</p>')+'</section>'
   return html
  }

@@ -321,14 +321,18 @@
   const edgeLabel=edge=>edge.fromNode.label+' → '+edge.toNode.label
 
   const routeName=edge=>edge.kind==='win'?'Победа':'Поражение'
+  const routeLabel=edge=>routeName(edge)+': '+edgeLabel(edge)+(edge.fromNode.side==='left'?' · слева':edge.fromNode.side==='right'?' · справа':'')
   const arrows='<defs>'+['win','loss'].map(kind=>
    '<marker id="evo-arrow-'+kind+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path class="arrow-'+kind+'" d="M1 1 9 5 1 9Z"/></marker>'
   ).join('')+'</defs>'
   const edges='<svg class="evo-routes" role="group" aria-label="Переходы между этапами" viewBox="0 0 1000 400" preserveAspectRatio="none">'+arrows+
    paths.map(edge=>'<g class="route-'+edge.kind+'" data-x="route-'+edge.id+'" role="button" tabindex="0" aria-label="'+
-    esc(routeName(edge)+': '+edgeLabel(edge)+(edge.fromNode.side==='left'?' · слева':edge.fromNode.side==='right'?' · справа':''))+
+    esc(routeLabel(edge))+
     '" aria-pressed="'+String(route===edge)+'"><path class="evo-route-line" marker-end="url(#evo-arrow-'+edge.kind+')" d="'+edge.path+'"/><path class="evo-route-hit" d="'+edge.path+'"/></g>').join('')+'</svg>'
   const legend='<div class="evo-legend" aria-label="Обозначения переходов"><span class="route-win"><i aria-hidden="true"></i>Победа</span><span class="route-loss"><i aria-hidden="true"></i>Поражение</span></div>'
+  const mobileRoutes='<details class="mobile-bracket-routes"'+(route?' open':'')+'><summary>'+pcIcon('evo-cross')+'Переходы</summary><div>'+
+   paths.map(edge=>b('route-'+edge.id,pcIcon(edge.kind)+'<span>'+esc(routeLabel(edge))+'</span>','option',
+    'aria-pressed="'+String(route===edge)+'"')).join('')+'</div></details>'
   const routeDetails=route?'<section class="evo-route-popover route-'+route.kind+'" aria-label="Участники перехода"><div><h3>'+esc(edgeLabel(route))+
    ' <small>'+routeName(route)+'</small></h3>'+b('routeclose','Закрыть','option')+'</div>'+
    (route.bots.length?'<ul>'+route.bots.map(id=>'<li>'+esc(botName(id)||id)+'</li>').join('')+'</ul>':'<p>Переходов пока нет.</p>')+'</section>':''
@@ -347,7 +351,7 @@
    (live&&C.showExample?b('bracketLive','К текущему турниру','option'):live&&!t?b('bracketDemo','Показать демо','option'):'')+'</div></div>'+
    '<div class="evo-bracket-frame" aria-label="Схема турнира"><div class="evo-stage">'+edges+
    '<span class="evo-wing-label left">Левое крыло</span><span class="evo-wing-label right">Правое крыло</span>'+
-   nodes.filter(n=>n.x!=null).map(nodeButton).join('')+'</div></div>'+legend+routeDetails+
+   nodes.filter(n=>n.x!=null).map(nodeButton).join('')+'</div></div>'+legend+mobileRoutes+routeDetails+
    (nodes.some(n=>n.code==='LB3')?'<div class="evo-extra">'+nodeButton(nodes.find(n=>n.code==='LB3'))+'</div>':'')+
    (selected?bracketMatches(selected,t,g,botName,nodeTitle(selected)):'')+'</section>'
  }
@@ -619,12 +623,19 @@
    }).join('')
   const browse=hasAlphas?'<div class="hall-collections">'+b('hallView-titles','Титулы','option','aria-pressed="'+!showAlphas+'"')+
    b('hallView-alphas','Альфы поколений','option','aria-pressed="'+showAlphas+'"')+'</div>':''
+  const hallShortcut=(action,label,emblem)=>b(action,emblem+esc(label),'option','aria-controls="hall-disclosure"')
+  const mobileExhibits=(showAlphas?h.alphas.slice(page*slots.length,(page+1)*slots.length).map((e,i)=>
+   hallShortcut('hallAlpha-'+(page*slots.length+i),e.generation+' · '+e.label,pcIcon('evo-alpha'))):
+   ['apex-sovereign',...titles].map(code=>{
+    const title=catalog.titles.find(item=>item.code===code)
+    return title?hallShortcut('hallTitle-'+code,title.name,titleArt(code)):''
+   })).join('')
   const pagination=showAlphas&&lastPage?'<div class="hall-pages">'+(page?b('hallPage-'+(page-1),'Предыдущие','option'):'')+
    '<span>'+(page+1)+' / '+(lastPage+1)+'</span>'+(page<lastPage?b('hallPage-'+(page+1),'Следующие','option'):'')+'</div>':''
   return '<section class="hall-room" aria-label="Зал славы"><div class="hall-scene"><div class="hall-backdrop" aria-hidden="true"></div>'+
    '<h2 class="hall-room-name">Hall of Fame</h2>'+wings+exhibit('hallTitle-apex-sovereign','Apex Sovereign','apex-sovereign',[50,94],true)+'</div>'+
    '<button class="hall-reset" type="button" title="Вернуться к общему виду (Esc)">Общий вид</button></section>'+
-   browse+pagination+
+   browse+pagination+'<div class="mobile-hall-titles" aria-label="Экспонаты">'+mobileExhibits+'</div>'+
    '<div id="hall-disclosure" aria-live="polite">'+hallExhibit(h)+'</div>'+
    (h.legends.length?'<div class="hall-owners"><strong>Legends</strong>'+h.legends.map((e,i)=>b('hallLegend-'+i,esc(e.label),'option')).join('')+'</div>':'')
  }
@@ -820,6 +831,7 @@
   const offsets=Object.fromEntries(['.lab-tabs'].map(k=>[k,ui.root.querySelector(k)?.scrollLeft||0]))
   const previousFocus=document.activeElement
   const action=previousFocus?.closest('.evo-bracket [data-x]')?.dataset.x
+  const fromRouteList=!!previousFocus?.closest('.mobile-bracket-routes')
   const tabs=[['live','Evolution Live'],['generations','Поколения'],['bots','Боты'],['skills','Skill Arenas'],['titles','Титулы'],['hall','Hall of Fame'],['tree','Родословная'],['time','Машина времени'],['league','Alpha League'],['control','Управление']]
   const body={live:liveHtml,generations:generationsHtml,bots:botsHtml,skills:skillsHtml,titles:titlesHtml,hall:hallHtml,tree:treeHtml,time:timeHtml,league:leagueHtml,control:controlHtml}[C.tab]()
   ui.root.innerHTML='<div class="screen core"><div class="screen-head"><h1>Evolution Core</h1>'+demoMark(C.overview?.demo)+'<div class="stats">'+(C.gen?generationBadge(C.gen):'')+b('refresh','Обновить','option','title="Загрузить актуальные данные текущего экрана"')+'</div></div>'+
@@ -839,7 +851,7 @@
   for(const [selector,offset] of Object.entries(offsets)){const el=ui.root.querySelector(selector);if(el)el.scrollLeft=offset}
   syncReplayPosition()
   keepAwake()
-  if(action)[...ui.root.querySelectorAll('.evo-bracket [data-x]')].find(el=>el.dataset.x===action)?.focus({preventScroll:true})
+  if(action)[...ui.root.querySelectorAll(fromRouteList?'.mobile-bracket-routes [data-x]':'.evo-bracket [data-x]')].find(el=>el.dataset.x===action)?.focus({preventScroll:true})
  }
 
  // ---------- Sandbox ----------

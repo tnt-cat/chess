@@ -31,6 +31,8 @@ const Gate=(()=>{
    // 404: this hosting has no accounts at all (not the site on Cloudflare).
    if(failed&&(failed.status===404||failed.status===0&&/только на сайте/.test(failed.message)))return open()
    who?.login?open():close()
+   // The owner's device takes part in the lab right away (leads it or helps).
+   if(who?.role==='owner')Backend.wake()
   }finally{
    ready=true
    document.body.classList.remove('gating')

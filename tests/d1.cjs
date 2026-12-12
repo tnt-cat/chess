@@ -18,7 +18,14 @@ function d1(){
  return {
   raw:db,
   prepare:sql=>statement(sql),
-  async batch(list){db.exec('BEGIN');try{for(const s of list)s._run();db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e};return []}
+  // As D1: one transaction, a result with meta.changes for each statement.
+  async batch(list){
+   const out=[]
+   db.exec('BEGIN')
+   try{for(const s of list){const r=s._run();out.push({meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}})};db.exec('COMMIT')}
+   catch(e){db.exec('ROLLBACK');throw e}
+   return out
+  }
  }
 }
 module.exports={d1}

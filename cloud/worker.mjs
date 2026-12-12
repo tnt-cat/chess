@@ -13,7 +13,7 @@ const MAX_ACCOUNT_BODY=4096
 const MAX_LAB_BODY=8*1024*1024
 const MAX_LAB_FILE=1900000          // base64 of gzip; D1 keeps up to 2 MB in one value
 const MAX_LAB_FILES=3000
-const LEASE_SECONDS=180
+const LEASE_SECONDS=45               // the lab's device renews every 15 s; gone — another takes over
 const REGISTER_PER_DAY=300          // all addresses together: bots cannot fill the database
 const TURNSTILE_VERIFY='https://challenges.cloudflare.com/turnstile/v0/siteverify'
 // Login: private, only to sign in (6–32; accounts made before 2026-12-11 may have 3–5). Nick: public and unique,
@@ -80,6 +80,8 @@ async function route(request,env,url){
   case '/api/cloud/lab/files':return post(()=>labSave(ctx))
   case '/api/cloud/lab/lease':return post(()=>labLease(ctx))
   case '/api/cloud/lab/reset':return post(()=>labReset(ctx))
+  case '/api/cloud/lab/sync':return post(()=>labSync(ctx))
+  case '/api/cloud/lab/work':return post(()=>labWork(ctx))
  }
  const file=path.match(/^\/api\/cloud\/lab\/file\/([A-Za-z0-9.]{1,20})$/)
  if(file)return get(()=>labFile(ctx,file[1]))
@@ -498,10 +500,11 @@ async function labFile(ctx,name){
  if(!row)refuse(404,'нет файла')
  return answer(200,{name,data:row.data,updatedAt:row.updated_at})
 }
-// Only the device holding the lease writes; the others read.
+// Only the device holding the lease writes; the others read. A lease that ran out but nobody took over is still
+// its (another device taking it writes its own name there).
 async function holds(ctx,u,device){
- const lease=await ctx.db.prepare('SELECT device,until FROM lab_lease WHERE user_id=?').bind(u.id).first()
- return lease&&lease.until>ctx.now&&lease.device===device
+ const lease=await ctx.db.prepare('SELECT device FROM lab_lease WHERE user_id=?').bind(u.id).first()
+ return !!lease&&lease.device===device
 }
 async function labSave(ctx){
  const u=await owner(ctx),b=await body(ctx,MAX_LAB_BODY)
@@ -522,20 +525,118 @@ async function labSave(ctx){
 async function labLease(ctx){
  const u=await owner(ctx),b=await body(ctx,MAX_ACCOUNT_BODY)
  if(typeof b.device!=='string'||!DEVICE.test(b.device))refuse(400,'bad device')
- const lease=await ctx.db.prepare('SELECT device,until FROM lab_lease WHERE user_id=?').bind(u.id).first()
+ const lease=await ctx.db.prepare('SELECT device,until,version FROM lab_lease WHERE user_id=?').bind(u.id).first()
  const busy=lease&&lease.until>ctx.now&&lease.device!==b.device
  if(b.take===false){
   if(lease&&lease.device===b.device)await ctx.db.prepare('DELETE FROM lab_lease WHERE user_id=?').bind(u.id).run()
   return answer(200,{lease:null})
  }
  if(busy&&b.force!==true)return answer(409,{error:'Лаборатория работает на устройстве «'+lease.device+'»',lease:{device:lease.device,until:lease.until}})
- await ctx.db.prepare('INSERT INTO lab_lease(user_id,device,until) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET device=excluded.device, until=excluded.until')
-  .bind(u.id,b.device,ctx.now+LEASE_SECONDS).run()
+ const version=b.version===undefined&&lease?.device===b.device?lease.version:versionOf(b.version)
+ const steps=[ctx.db.prepare('INSERT INTO lab_lease(user_id,device,until,version) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET device=excluded.device, until=excluded.until, version=excluded.version')
+  .bind(u.id,b.device,ctx.now+LEASE_SECONDS,version)]
+ // A new lab device starts the shared games over: the old chunks belong to a lab state it does not have.
+ if(!lease||lease.device!==b.device||lease.until<=ctx.now)steps.push(ctx.db.prepare('DELETE FROM lab_chunks WHERE user_id=?').bind(u.id))
+ await ctx.db.batch(steps)
  return answer(200,{lease:{device:b.device,until:ctx.now+LEASE_SECONDS}})
 }
 async function labReset(ctx){
  const u=await owner(ctx),b=await body(ctx,MAX_ACCOUNT_BODY)
  if(b.confirm!=='reset')refuse(400,'confirm: "reset"')
- await ctx.db.batch([ctx.db.prepare('DELETE FROM lab_files WHERE user_id=?').bind(u.id),ctx.db.prepare('DELETE FROM lab_lease WHERE user_id=?').bind(u.id)])
+ await ctx.db.batch([ctx.db.prepare('DELETE FROM lab_files WHERE user_id=?').bind(u.id),ctx.db.prepare('DELETE FROM lab_lease WHERE user_id=?').bind(u.id),
+  ctx.db.prepare('DELETE FROM lab_chunks WHERE user_id=?').bind(u.id)])
  return answer(200,{reset:true})
+}
+
+// ---------------------------------------------------------------- the lab on all the owner's devices
+
+const CHUNK_ID=/^[0-9a-z]{1,16}$/
+const VERSION=/^[0-9a-f]{0,16}$/
+const MAX_CHUNK_JOBS=8,MAX_CHUNK_BYTES=160*1024,MAX_RESULTS_BYTES=600*1024,MAX_CHUNKS=256,DEVICE_GONE=45
+const versionOf=v=>v===undefined?'':typeof v==='string'&&VERSION.test(v)?v:refuse(400,'bad version')
+const deviceOf=v=>typeof v==='string'&&DEVICE.test(v)?v:refuse(400,'bad device')
+const countOf=(v,max)=>v===undefined?0:Number.isInteger(v)&&v>=0&&v<=max?v:refuse(400,'bad count')
+// [[key, job|result], …]: keys are strings; the lab's engine checks every job and result again.
+function pairsOf(v,max,bytes,min=1){
+ if(!Array.isArray(v)||v.length<min||v.length>max)refuse(400,'bad jobs')
+ for(const p of v)if(!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!p[0]||p[0].length>16384)refuse(400,'bad jobs')
+ const text=JSON.stringify(v)
+ if(text.length>bytes)refuse(413,'Слишком большой кусок работы')
+ return text
+}
+// Devices that asked for work lately (not the lab's own).
+async function helpersOf(ctx,u,except){
+ const {results}=await ctx.db.prepare('SELECT device,threads,seen,done FROM lab_devices WHERE user_id=? AND seen>=? AND device<>? ORDER BY device').bind(u.id,ctx.now-DEVICE_GONE,except).all()
+ return results.map(r=>({device:r.device,threads:r.threads,seen:r.seen,done:r.done}))
+}
+// The lab's device: keeps the lease, puts chunks (add), takes free ones back for itself (take),
+// gets the played ones. A chunk of a device that is gone becomes free again.
+async function labSync(ctx){
+ const u=await owner(ctx),b=await body(ctx,MAX_LAB_BODY),device=deviceOf(b.device),version=versionOf(b.version)
+ if(!(await holds(ctx,u,device)))refuse(409,'Лабораторией сейчас пользуется другое устройство')
+ const take=countOf(b.take,64),add=b.add===undefined?[]:b.add
+ if(!Array.isArray(add)||add.length>64)refuse(400,'bad add')
+ const rows=add.map(c=>{
+  if(!c||typeof c.id!=='string'||!CHUNK_ID.test(c.id))refuse(400,'bad chunk')
+  return [c.id,pairsOf(c.jobs,MAX_CHUNK_JOBS,MAX_CHUNK_BYTES),c.jobs.length]
+ })
+ const count=b.clear===true?null:await ctx.db.prepare('SELECT COUNT(*) AS n FROM lab_chunks WHERE user_id=?').bind(u.id).first()
+ if((count?.n||0)+rows.length>MAX_CHUNKS)refuse(413,'Слишком много работы в очереди')
+ const steps=[
+  // clear: the lab's device dropped what it had put (it plays alone again, or started over).
+  ...(b.clear===true?[ctx.db.prepare('DELETE FROM lab_chunks WHERE user_id=?').bind(u.id)]:[]),
+  ctx.db.prepare('UPDATE lab_lease SET until=?, version=? WHERE user_id=?').bind(ctx.now+LEASE_SECONDS,version,u.id),
+  ctx.db.prepare('UPDATE lab_chunks SET device=NULL, claimed_at=0 WHERE user_id=? AND results IS NULL AND device IS NOT NULL AND device NOT IN '+
+   '(SELECT device FROM lab_devices WHERE user_id=? AND seen>=?)').bind(u.id,u.id,ctx.now-DEVICE_GONE),
+  ...rows.map(([cid,jobs,n])=>ctx.db.prepare('INSERT OR IGNORE INTO lab_chunks(user_id,cid,jobs,n,created_at) VALUES(?,?,?,?,?)').bind(u.id,cid,jobs,n,ctx.now))]
+ await ctx.db.batch(steps)
+ // Free chunks back to the lab's own helpers, newest first (the others take the oldest).
+ const taken=[]
+ if(take){
+  const {results}=await ctx.db.prepare('SELECT cid,jobs FROM lab_chunks WHERE user_id=? AND device IS NULL AND results IS NULL ORDER BY created_at DESC, cid DESC LIMIT ?').bind(u.id,take).all()
+  for(const r of results){
+   const d=await ctx.db.prepare('DELETE FROM lab_chunks WHERE user_id=? AND cid=? AND device IS NULL').bind(u.id,r.cid).run()
+   if((d.meta?.changes??1)>0)taken.push({id:r.cid,jobs:JSON.parse(r.jobs)})
+  }
+ }
+ const {results:played}=await ctx.db.prepare('SELECT cid,results FROM lab_chunks WHERE user_id=? AND results IS NOT NULL LIMIT 16').bind(u.id).all()
+ if(played.length)await ctx.db.batch(played.map(r=>ctx.db.prepare('DELETE FROM lab_chunks WHERE user_id=? AND cid=?').bind(u.id,r.cid)))
+ const {results:alive}=await ctx.db.prepare('SELECT cid,device FROM lab_chunks WHERE user_id=?').bind(u.id).all()
+ return answer(200,{taken,results:played.map(r=>({id:r.cid,results:JSON.parse(r.results)})),
+  chunks:alive.map(r=>({id:r.cid,device:r.device||null})),devices:await helpersOf(ctx,u,device),until:ctx.now+LEASE_SECONDS})
+}
+// Another device of the owner: sends what it played, takes up to `want` free chunks.
+// {lease: null} — the lab's device is gone: this one should take the lab over.
+async function labWork(ctx){
+ const u=await owner(ctx),b=await body(ctx,MAX_LAB_BODY),device=deviceOf(b.device),version=versionOf(b.version)
+ const want=countOf(b.want,16),threads=countOf(b.threads,64)
+ const sent=b.results===undefined?[]:b.results
+ if(!Array.isArray(sent)||sent.length>16)refuse(400,'bad results')
+ const rows=sent.map(c=>{
+  if(!c||typeof c.id!=='string'||!CHUNK_ID.test(c.id))refuse(400,'bad chunk')
+  // Empty: none of its games could be played there; the lab's device plays them itself.
+  return [c.id,pairsOf(c.results,MAX_CHUNK_JOBS,MAX_RESULTS_BYTES,0),c.results.length]
+ })
+ const lease=await ctx.db.prepare('SELECT device,until,version FROM lab_lease WHERE user_id=?').bind(u.id).first()
+ if(lease&&lease.until>ctx.now&&lease.device===device)refuse(409,'Это устройство ведёт лабораторию')
+ // Only for chunks this device holds; the count of games it played goes to its line.
+ const stored=rows.length?await ctx.db.batch(rows.map(([cid,results])=>ctx.db.prepare('UPDATE lab_chunks SET results=? WHERE user_id=? AND cid=? AND device=? AND results IS NULL').bind(results,u.id,cid,device))):[]
+ const played=rows.reduce((n,r,i)=>n+((stored[i]?.meta?.changes??0)>0?r[2]:0),0)
+ await ctx.db.batch([
+  ctx.db.prepare('INSERT INTO lab_devices(user_id,device,threads,seen,done) VALUES(?,?,?,?,?) ON CONFLICT(user_id,device) DO UPDATE SET threads=excluded.threads, seen=excluded.seen, done=lab_devices.done+excluded.done')
+   .bind(u.id,device,threads,ctx.now,played),
+  ctx.db.prepare('DELETE FROM lab_devices WHERE user_id=? AND seen<?').bind(u.id,ctx.now-30*DAY)])
+ if(!lease||lease.until<=ctx.now)return answer(200,{lease:null,chunks:[]})
+ const view={device:lease.device,until:lease.until}
+ if(lease.version!==version)return answer(200,{lease:view,chunks:[],version:lease.version})
+ const chunks=[]
+ if(want){
+  const {results}=await ctx.db.prepare('SELECT cid,jobs FROM lab_chunks WHERE user_id=? AND device IS NULL AND results IS NULL ORDER BY created_at, cid LIMIT ?').bind(u.id,want).all()
+  for(const r of results){
+   const c=await ctx.db.prepare('UPDATE lab_chunks SET device=?, claimed_at=? WHERE user_id=? AND cid=? AND device IS NULL AND results IS NULL').bind(device,ctx.now,u.id,r.cid).run()
+   if((c.meta?.changes??1)>0)chunks.push({id:r.cid,jobs:JSON.parse(r.jobs)})
+  }
+ }
+ const free=await ctx.db.prepare('SELECT COUNT(*) AS n FROM lab_chunks WHERE user_id=? AND device IS NULL AND results IS NULL').bind(u.id).first()
+ return answer(200,{lease:view,chunks,free:free?.n||0})
 }

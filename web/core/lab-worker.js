@@ -5,10 +5,13 @@
 // and the others watch («viewer»); everyone else has Sandbox only, kept in this browser's IndexedDB ("chess-sandbox").
 // Only one tab of a browser runs the lab.
 // With 2+ threads the games are played by helpers (core/lab-helper.js), one per thread.
+// All the owner's devices compute together: the lab's device puts the games it cannot play itself into chunks in the
+// cloud (/api/cloud/lab/sync), the other devices take chunks by their power (/api/cloud/lab/work) and send results;
+// when the lab's device is gone (no sync for 45 s), another one takes the lab over from the last cloud save.
 // Device power and statistics: GET/POST /local/power (kept in IndexedDB "chess-device").
 'use strict'
 const encoder=new TextEncoder(),decoder=new TextDecoder()
-let wasm=null,module=null,lab='closed',labError='',timer=null,lastSave=0
+let wasm=null,module=null,lab='closed',labError='',timer=null,lastSave=0,VERSION=''
 
 function call(request){
  const bytes=encoder.encode(request),ptr=wasm.chess_alloc(bytes.length)
@@ -25,8 +28,11 @@ const now=()=>call('clock\n'+Date.now())
 async function load(){
  const response=await fetch('chess_lab.wasm',{credentials:'same-origin'})
  if(!response.ok)throw new Error('chess_lab.wasm: '+response.status)
- try{module=await WebAssembly.compileStreaming(response.clone())}catch{module=await WebAssembly.compile(await response.arrayBuffer())}
+ const bytes=response.clone().arrayBuffer()
+ try{module=await WebAssembly.compileStreaming(response)}catch{module=await WebAssembly.compile(await bytes)}
  wasm=(await WebAssembly.instantiate(module,{})).exports
+ // Devices share games only with the same engine: its build is the version.
+ VERSION=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await bytes))].slice(0,8).map(x=>x.toString(16).padStart(2,'0')).join('')
 }
 
 // ---- this device: threads and statistics (not part of the lab files)
@@ -100,13 +106,20 @@ setInterval(()=>{beat(working());saveStats()},5000)
 
 // ---- helpers: one per thread when there are 2+ threads
 let helpers=[],idle=[],queue=[],answers=[],inFlight=new Map()
-const working=()=>lab==='open'&&(busy||inFlight.size>0)
+const working=()=>(lab==='open'&&(busy||inFlight.size>0||cloudChunks.size>0))||(lab==='viewer'&&inFlight.size>0)
 let busy=false
-function startHelpers(){
+// Threads of the other devices helping the lab's device (from the last sync).
+let remoteThreads=0
+const localHelpers=()=>power.threads>1?power.threads:remoteThreads>0?1:0
+function labHelpers(){if(lab==='open')call('lab_helpers\n'+Math.min(32,localHelpers()+remoteThreads))}
+function stopHelpers(){
  for(const h of helpers)h.terminate()
  helpers=[];idle=[];queue=[];answers=[];inFlight=new Map()
- const n=power.threads>1?power.threads:0
- if(lab==='open')call('lab_helpers\n'+n)
+}
+// The lab's device: its own helpers; another device: helpers for the chunks it took.
+function startHelpers(n=localHelpers()){
+ stopHelpers()
+ labHelpers()
  for(let i=0;i<n;i++){
   const h=new Worker('lab-helper.js')
   h.postMessage({module})
@@ -114,14 +127,20 @@ function startHelpers(){
    const {key,result,failed}=e.data||{},job=inFlight.get(key)
    if(!job||job.helper!==h)return
    inFlight.delete(key)
-   if(failed)queue.push([key,job.job]);else answers.push([key,result??null])
-   idle.push(h);pump();schedule(10)
+   // A helper of another device does not retry: the lab's device gets the game back and plays it itself.
+   if(lab==='viewer')workDone(key,result,failed)
+   else if(failed)queue.push([key,job.job])
+   else answers.push([key,result??null])
+   idle.push(h);pump()
+   if(lab==='open')schedule(10)
   }
-  h.onerror=e=>{e.preventDefault?.();labError='Помощник остановился';startHelpers();schedule()}
+  h.onerror=e=>{e.preventDefault?.();labError='Помощник остановился';if(lab==='viewer')startWork();else{startHelpers();schedule()}}
   helpers.push(h);idle.push(h)
  }
 }
 function pump(){
+ // Games not sent to the cloud yet go to an idle helper of this device first.
+ while(idle.length>queue.length&&outgoing.length)queue.push(outgoing.shift())
  while(idle.length&&queue.length){
   const h=idle.pop(),[key,job]=queue.shift()
   inFlight.set(key,{helper:h,job})
@@ -212,17 +231,18 @@ async function cloudFiles(){
 }
 // null when this device holds the lease now, else the name of the device that does.
 async function lease(force){
- const [s,d]=await cloud('/api/cloud/lab/lease',{device:cloudDevice(),...(force?{force:true}:{})})
+ const [s,d]=await cloud('/api/cloud/lab/lease',{device:cloudDevice(),version:VERSION,...(force?{force:true}:{})})
  if(s===200)return null
  if(s===409)return d.lease?.device||'другое устройство'
  throw new Error(d.error||'облако: '+s)
 }
 // Another device took the lab: this one stops and only watches; its unsaved changes are dropped.
+// It then helps: takes chunks of games from the cloud.
 function lost(device){
  access='viewer';elsewhere=device;lab='viewer';pendingCloud.clear();viewedAt=0
  clearTimeout(timer);timer=null;busy=false;beat(false)
- for(const h of helpers)h.terminate()
- helpers=[];idle=[];queue=[];answers=[];inFlight=new Map()
+ stopShare()
+ startWork()
 }
 // Sends the changed files (at most 50 and ~6 MB per request); with nothing to send, keeps the lease.
 function flushCloud(){
@@ -254,6 +274,120 @@ function flushCloud(){
  })()
 }
 setInterval(()=>{if(access==='owner')flushCloud()},CLOUD_EVERY)
+
+// ---- the lab's device shares games with the owner's other devices
+const SYNC_EVERY=15000,CHUNK=4
+let devices=[],cloudChunks=new Map(),cloudKeys=new Set(),outgoing=[],syncAt=0,syncing=null,shareError='',shareClear=false
+const chunkId=()=>(Date.now().toString(36)+Math.random().toString(36).slice(2,8)).slice(0,16)
+function stopShare(){
+ devices=[];cloudChunks=new Map();cloudKeys=new Set();outgoing=[];remoteThreads=0;shareError='';shareClear=true
+}
+// More games than this device's helpers can start soon: the rest waits for the cloud.
+function share(){
+ if(lab!=='open'||access!=='owner'||!remoteThreads)return
+ const keep=Math.max(2,localHelpers()*2)
+ while(queue.length>keep)outgoing.unshift(queue.pop())
+ if(outgoing.length>=CHUNK||(outgoing.length&&Date.now()-syncAt>3000))syncLab()
+}
+function back(chunk){for(const k of chunk.keys)cloudKeys.delete(k)}
+function syncLab(){
+ if(access!=='owner'||lab!=='open')return Promise.resolve()
+ return syncing??=(async()=>{
+  const out=outgoing.splice(0,64*CHUNK)
+  let placed=false
+  try{
+   const add=[]
+   for(let i=0;i<out.length;i+=CHUNK){const jobs=out.slice(i,i+CHUNK);add.push({id:chunkId(),jobs})}
+   const take=!queue.length&&idle.length?Math.min(64,Math.ceil(idle.length/CHUNK)):0
+   const clear=shareClear
+   const [s,d]=await cloud('/api/cloud/lab/sync',{device:cloudDevice(),version:VERSION,add,take,...(clear?{clear:true}:{})})
+   syncAt=Date.now()
+   if(s===409){lost(elsewhere||'другое устройство');return}
+   if(s!==200)throw new Error(d.error||'облако: '+s)
+   if(clear)shareClear=false
+   for(const c of add){cloudChunks.set(c.id,{keys:c.jobs.map(j=>j[0]),jobs:c.jobs});for(const j of c.jobs)cloudKeys.add(j[0])}
+   placed=true
+   // Results only for the games this device put there; a missing one is played again.
+   for(const c of Array.isArray(d.results)?d.results:[]){
+    const mine=cloudChunks.get(c?.id)
+    if(!mine)continue
+    cloudChunks.delete(c.id);back(mine)
+    const got=new Map((Array.isArray(c.results)?c.results:[]).filter(r=>Array.isArray(r)&&typeof r[0]==='string').map(r=>[r[0],r[1]??null]))
+    for(const [key,job] of mine.jobs)if(got.has(key))answers.push([key,got.get(key)]);else queue.push([key,job])
+   }
+   for(const c of Array.isArray(d.taken)?d.taken:[]){
+    const mine=cloudChunks.get(c?.id)
+    if(!mine)continue
+    cloudChunks.delete(c.id);back(mine);queue.unshift(...mine.jobs)
+   }
+   const alive=new Set((Array.isArray(d.chunks)?d.chunks:[]).map(c=>c?.id))
+   for(const [id,mine] of cloudChunks)if(!alive.has(id)){cloudChunks.delete(id);back(mine);queue.push(...mine.jobs)}
+   devices=(Array.isArray(d.devices)?d.devices:[]).filter(x=>x&&typeof x.device==='string').slice(0,32)
+   const threads=Math.min(31,devices.reduce((n,x)=>n+Math.max(0,Math.min(64,Number(x.threads)||0)),0))
+   if(threads!==remoteThreads){
+    const before=localHelpers()
+    remoteThreads=threads
+    if(!threads){outgoing=[];for(const [,mine] of cloudChunks)queue.push(...mine.jobs);cloudChunks=new Map();cloudKeys=new Set();shareClear=true}
+    if(localHelpers()!==before)startHelpers();else labHelpers()
+   }
+   shareError=''
+  }catch(e){if(!placed&&lab==='open')queue.push(...out);shareError='Общий расчёт: '+e.message}
+  finally{syncing=null;pump();schedule()}
+ })()
+}
+// Every 5 s while games are out, otherwise every 15 s: this also keeps the lease.
+setInterval(()=>{if(access==='owner'&&lab==='open'&&(outgoing.length||cloudChunks.size||Date.now()-syncAt>=SYNC_EVERY))syncLab()},5000)
+
+// ---- another device of the owner helps: takes chunks, plays them with its helpers, sends the results
+const work={chunks:new Map(),finished:[],timer:null,running:false}
+function stopWork(){
+ clearTimeout(work.timer);work.timer=null
+ work.chunks=new Map();work.finished=[]
+ stopHelpers()
+}
+function startWork(){
+ stopWork()
+ startHelpers(Math.max(1,power.threads))
+ workSoon(0)
+}
+function workSoon(delay){if(lab==='viewer'){clearTimeout(work.timer);work.timer=setTimeout(workRound,delay)}}
+async function workRound(){
+ work.timer=null
+ if(lab!=='viewer'||work.running)return
+ work.running=true
+ let next=15000
+ try{
+  const results=work.finished.splice(0,16)
+  const inHand=[...work.chunks.values()].reduce((n,c)=>n+c.pending.size,0)
+  const want=Math.max(0,Math.min(16,Math.ceil((helpers.length*2-inHand)/CHUNK)))
+  const [s,d]=await cloud('/api/cloud/lab/work',{device:cloudDevice(),version:VERSION,threads:helpers.length,want,results})
+  if(s!==200){work.finished.unshift(...results);throw new Error(d.error||'облако: '+s)}
+  // The lab's device is gone: this one takes the lab over (from the last cloud save).
+  if(!d.lease){
+   work.running=false;stopWork()
+   try{await openCloud(false)}catch(e){cloudError='Облако: '+e.message;if(lab==='viewer')startWork()}
+   return
+  }
+  elsewhere=String(d.lease.device||'');cloudError=d.version!==undefined&&d.version!==VERSION?'Версия сайта на «'+elsewhere+'» другая — обновите страницу на обоих устройствах':''
+  for(const c of Array.isArray(d.chunks)?d.chunks:[]){
+   if(typeof c?.id!=='string'||!Array.isArray(c.jobs)||work.chunks.has(c.id))continue
+   const pending=new Map()
+   for(const j of c.jobs)if(Array.isArray(j)&&typeof j[0]==='string'&&j[1]&&typeof j[1]==='object'){pending.set(j[0],j[1].kind==='puzzle'?'task':'game');queue.push([c.id+'\n'+j[0],j[1]])}
+   work.chunks.set(c.id,{pending,results:[]})
+  }
+  pump()
+  // Heartbeat every 10 s while holding chunks (a quiet device loses them after 45 s); soon again when more wait.
+  next=work.finished.length?0:work.chunks.size?10000:d.free>0?2000:15000
+ }catch(e){cloudError='Облако: '+e.message}
+ finally{work.running=false;if(lab==='viewer'&&!work.timer)workSoon(next)}
+}
+function workDone(k,result,failed){
+ const i=k.indexOf('\n'),id=k.slice(0,i),key=k.slice(i+1),c=work.chunks.get(id)
+ if(!c||!c.pending.has(key))return
+ if(!failed){day()[c.pending.get(key)]++;c.results.push([key,result??null])}
+ c.pending.delete(key)
+ if(!c.pending.size){work.chunks.delete(id);work.finished.push({id,results:c.results});workSoon(0)}
+}
 
 // ---- only one tab may run the lab (Web Locks); the lock is held while this worker lives
 async function lock(){
@@ -299,7 +433,7 @@ async function openLab(){
  }
 }
 let labData=null
-function run(){lab='open';startHelpers();save();schedule()}
+function run(){lab='open';stopShare();startHelpers();save();schedule()}
 // The owner's lab: runs here when the lease is free (or taken with force), otherwise opens to watch.
 async function openCloud(force){
  const other=await lease(force)
@@ -309,7 +443,7 @@ async function openCloud(force){
  viewedAt=Date.now();cloudError=''
  if(other){lost(other);return}
  // The running lab keeps its files itself; the copy is needed only to watch.
- cloudTexts.clear();cloudTimes.clear()
+ cloudTexts.clear();cloudTimes.clear();stopWork()
  access='owner';elsewhere=null;pendingCloud.clear()
  run()
 }
@@ -335,11 +469,11 @@ function step(){
   busy=r.busy
   countDone(r.done)
   if(!busy){queue=[];beat(false)}else if(!lastBeat)beat(true)
-  for(const j of r.jobs||[])if(!inFlight.has(j[0])&&!queue.some(q=>q[0]===j[0]))queue.push(j)
-  pump()
+  for(const j of r.jobs||[])if(!inFlight.has(j[0])&&!cloudKeys.has(j[0])&&!queue.some(q=>q[0]===j[0])&&!outgoing.some(q=>q[0]===j[0]))queue.push(j)
+  pump();share()
   if(Date.now()-lastSave>2000||!busy){lastSave=Date.now();save();if(!busy&&pendingCloud.size)flushCloud()}
   // With helpers: wait for their answers, unless the tick moved on without asking for games.
-  if(busy&&(!helpers.length||(!r.jobs?.length&&!inFlight.size&&!queue.length)))schedule()
+  if(busy&&(!helpers.length||(!r.jobs?.length&&!inFlight.size&&!queue.length&&!cloudChunks.size&&!outgoing.length)))schedule()
  }catch(e){labError=e.message}
 }
 
@@ -349,6 +483,7 @@ async function local(method,path,body){
  if(path==='/local/close'&&method==='POST'){
   await flushCloud()
   if(access==='owner'&&lab==='open')await cloud('/api/cloud/lab/lease',{device:cloudDevice(),take:false}).catch(()=>{})
+  if(lab==='viewer')stopWork()
   lab='closed';return [200,{closed:true}]
  }
  // The owner moves the running lab to this device.
@@ -363,7 +498,7 @@ async function local(method,path,body){
   if(data.threads!==undefined){
    const t=Number(data.threads)
    if(!Number.isInteger(t)||t<1||t>CORES)return [400,{error:'threads: 1–'+CORES}]
-   if(t!==power.threads){power.threads=t;if(lab==='open'){startHelpers();schedule()}}
+   if(t!==power.threads){power.threads=t;if(lab==='open'){startHelpers();schedule()}else if(lab==='viewer')startWork()}
   }
   if(data.name!==undefined){
    const n=String(data.name).replace(/\s+/g,' ').trim()
@@ -372,7 +507,8 @@ async function local(method,path,body){
   }
   await devicePut('power',power)
  }
- return [200,{threads:power.threads,cores:CORES,name:power.name,helpers:helpers.length,queue:queue.length,inFlight:inFlight.size,working:working(),stats}]
+ return [200,{threads:power.threads,cores:CORES,name:power.name,helpers:helpers.length,queue:queue.length,inFlight:inFlight.size,working:working(),stats,
+  share:{lab,chunks:cloudChunks.size,outgoing:outgoing.length,remoteThreads,devices}}]
 }
 
 // Moves and review need only the module; the lab also needs puzzles and saved files.
@@ -409,7 +545,10 @@ self.onmessage=async e=>{
    if(path==='/api/ready'&&answer&&typeof answer==='object'){answer.labState=lab;if(labError)answer.labError=labError}
    if(path.split('?')[0]==='/api/lab'&&answer&&typeof answer==='object'){
     answer.access=access
-    if(access!=='visitor')answer.cloud={device:elsewhere,error:cloudError||null,savedAt:savedAt||null,unsaved:pendingCloud.size}
+    if(access!=='visitor')answer.cloud={device:elsewhere,error:cloudError||shareError||null,savedAt:savedAt||null,unsaved:pendingCloud.size,
+     // Who computes together: the lab's device sees the helpers; a helper, its own share.
+     helpers:access==='owner'?devices.map(x=>({device:x.device,threads:x.threads,done:x.done})):[],
+     helping:lab==='viewer'?{threads:helpers.length,games:inFlight.size+queue.length}:null}
    }
    if(isLab(path)&&method==='POST'){save();schedule();if(access==='owner')flushCloud()}
   }

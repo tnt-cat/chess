@@ -81,6 +81,9 @@ const Backend=(()=>{
   // A hidden page may be closed or frozen: the owner's lab saves to the cloud first.
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&worker)local('/local/flush',{method:'POST',body:'{}'}).catch(()=>{})})
  }
- return {request,mode:detect,current,restart}
+ // Starts the lab in this browser now (site without our server): the owner's devices compute together
+ // whenever the site is open, not only after a lab screen was opened.
+ async function wake(){if(await detect()==='local')worker??=start()}
+ return {request,mode:detect,current,restart,wake}
 })()
 if(typeof module!=='undefined')module.exports=Backend

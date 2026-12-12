@@ -84,7 +84,7 @@ const local=!!process.env.CHESS_STATIC
   await page.click('nav [data-a="home"]')
   await page.waitForSelector('nav [data-a="playmenu"]')
 
-  let ownerId=null
+  let ownerId=null,helperContext=null
   // Static site: Evolution Core is the owner's only; the owner's lab runs in this browser and is kept in the cloud.
   if(local){
    await page.click('nav [data-a="core"]')
@@ -94,6 +94,19 @@ const local=!!process.env.CHESS_STATIC
    await page.evaluate(()=>Account.register('Владелец_1','пароль-владельца'))
    const boss=await page.evaluate(()=>Account.me())
    assert.equal(boss.role,'owner');ownerId=boss.id
+   // This device leads the lab (one thread: most games go to the helper).
+   await page.evaluate(()=>Data.power({threads:1}))
+   await until(async()=>(await Data.lab()).access==='owner',20000)
+   // Another device of the owner (its own browser) helps the lab: it takes games from the cloud.
+   helperContext=await browser.newContext()
+   const helper=await helperContext.newPage()
+   helper.on('pageerror',e=>errors.push('helper pageerror: '+e.message))
+   await helper.goto(base+'/');await helper.waitForSelector('#gate #acc-login')
+   await helper.evaluate(()=>Account.login('Владелец_1','пароль-владельца'))
+   await helper.waitForSelector('nav [data-a="core"]')
+   await until(async()=>(await Data.lab()).cloud?.helpers?.length>0,60000)
+   await helper.click('nav [data-a="core"]')
+   await helper.waitForSelector('.lab-helping')
    await page.click('nav [data-a="home"]')
   }
 
@@ -103,7 +116,15 @@ const local=!!process.env.CHESS_STATIC
   await page.waitForSelector('.core #labSize')
   await page.fill('#labSize','4');await page.fill('#labNodes','500')
   await page.click('[data-x="start"]')
+  const started=Date.now()
   await until(async()=>{const l=await Data.lab();return !l.demo&&!l.running&&l.generations.at(-1)?.status==='finished'},180000)
+  console.log('generation: '+Math.round((Date.now()-started)/1000)+' s')
+  if(local){
+   // The helper played some of the games, and the lab's device knows it.
+   await until(async()=>(await Data.lab()).cloud?.helpers?.[0]?.done>0,60000)
+   await helperContext.close()
+   await page.evaluate(()=>Data.power({threads:2}))
+  }
   await page.click('[data-x="refresh"]')
   // Live: the bracket of the latest generation (first round «Старт», bots as «G1-n · NAME»); full results on «Поколения».
   const bracket=await page.innerText('.core')
@@ -126,16 +147,18 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="tab-control"]')
   await page.waitForSelector('#ecCount')
   if(local){
-   // This device: the generation above was played by helper workers (2+ threads), counted in the statistics.
+   // This device: helper workers (2+ threads); what it played is counted in the statistics.
    await page.waitForSelector('text=Мощность устройства')
    const p=await page.evaluate(()=>Data.power())
    assert(p.threads>=2&&p.helpers===p.threads,JSON.stringify(p))
-   assert.equal((await page.evaluate(()=>Data.lab())).threads,p.threads,'Live shows the helpers, not 1')
+   assert((await page.evaluate(()=>Data.lab())).threads>=p.threads,'Live shows the helpers (of all devices), not 1')
    const d=Object.values(p.stats.days)[0]
    assert(d.game>0&&d.match>0&&d.arena>0&&d.ms>=0,JSON.stringify(d))
    await page.selectOption('#pwThreads','1');await page.click('[data-x="power"]')
    await page.waitForSelector('text=Настройки устройства сохранены')
-   assert.equal((await page.evaluate(()=>Data.power())).helpers,0)
+   // One thread: the lab plays itself (or keeps one helper while another device still helps).
+   const one=await page.evaluate(()=>Data.power())
+   assert(one.threads===1&&one.helpers===(one.share.remoteThreads?1:0),JSON.stringify(one))
    await page.check('#pwWake')
    assert.equal(await page.evaluate(()=>localStorage.getItem('chess.wake')),'1')
   }
@@ -224,7 +247,10 @@ const local=!!process.env.CHESS_STATIC
    assert.equal(await other.evaluate(async()=>(await Data.lab()).access),'owner')
    await page.evaluate(()=>Backend.request('/local/flush',{method:'POST',body:'{}'}))
    assert.equal(await page.evaluate(async()=>(await Data.lab()).access),'viewer')
+   // The lab's device is closed without a word: this one takes the lab over by itself (lease 45 s + one poll).
    await other.close()
+   await until(async()=>(await Data.lab()).access==='owner',100000)
+   assert.equal(await page.evaluate(async()=>(await Data.lab()).generations.length),1)
   }
 
   // Account: on the static site the accounts Worker answers (tests/static-server.cjs, as on Cloudflare);

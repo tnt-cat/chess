@@ -285,17 +285,22 @@
  }
  const nameOf=id=>{const x=C.bots?.find(x=>x.id===id);return x?.label||x?.name||C.tournament?.names?.[id]||C.liveT?.names?.[id]||id}
  const cloudNote=o=>o.cloud?.error?'<p class="error">'+esc(o.cloud.error)+'</p>':''
+ const threadsWord=n=>n%10===1&&n%100!==11?'поток':n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?'потока':'потоков'
+ // The owner's other devices computing with this one.
+ const helpersNote=o=>o.cloud?.helpers?.length?'<ul class="lab-helpers">'+o.cloud.helpers.map(h=>'<li>'+esc(h.device)+' · '+esc(h.threads)+' '+threadsWord(h.threads)+' · '+esc(h.done)+' партий</li>').join('')+'</ul>':''
  function controls(){
   const o=C.overview
   if(o.unavailable)return '<p class="lab-card">Сервер лаборатории недоступен: открыт сайт без Rust-сервера. Показаны демо-данные.</p>'
   if(o.access==='visitor')return '<p class="lab-card">Evolution Core — только для владельца.</p>'
-  if(o.access==='viewer')return '<div class="lab-card"><h3>Работает на устройстве «'+esc(o.cloud?.device||'')+'»</h3>'+b('cloudtake','Перенести сюда','option',C.busy?'disabled':'')+cloudNote(o)+'</div>'
+  if(o.access==='viewer')return '<div class="lab-card lab-shared"><h3>Ведёт «'+esc(o.cloud?.device||'')+'»</h3>'+
+   (o.cloud?.helping?'<p class="lab-helping">Это устройство помогает: '+esc(o.cloud.helping.threads)+' '+threadsWord(o.cloud.helping.threads)+'</p>':'')+
+   b('cloudtake','Перенести сюда','option',C.busy?'disabled':'')+cloudNote(o)+'</div>'
   const last=o.generations.at(-1)
   if(o.running){
    const p=o.progress,bar=(label,d,t)=>t?'<div>'+label+': '+d+' / '+t+'<div class="progress"><span style="width:'+Math.min(100,Math.round(100*d/t))+'%"></span></div></div>':''
    return '<div class="lab-card"><h3>Идёт '+esc(last.id)+' · '+esc(STAGES[p.stage]||p.stage)+(o.pausing?' · ставится на паузу…':'')+'</h3>'+
     bar('Матчи главного турнира (примерно)',p.matches.done,Math.max(p.matches.estimate,p.matches.done))+bar('Испытания арен',p.arenas.done,p.arenas.total)+bar('Recovery',p.recovery.done,p.recovery.total)+
-    '<small>Сыграно партий: '+p.games+' · потоков: '+o.threads+'</small>'+cloudNote(o)+'<div class="row">'+b('pause','Пауза')+'</div></div>'
+    '<small>Сыграно партий: '+p.games+' · потоков: '+o.threads+'</small>'+helpersNote(o)+cloudNote(o)+'<div class="row">'+b('pause','Пауза')+'</div></div>'
   }
   if(last&&last.status!=='finished')return '<div class="lab-card"><h3>'+esc(last.id)+' на паузе · '+esc(STAGES[last.stage]||last.stage)+'</h3>'+b('resume','Продолжить '+esc(last.id),'primary',C.busy?'disabled':'')+'</div>'
   const d=o.defaults

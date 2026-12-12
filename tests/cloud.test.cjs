@@ -385,3 +385,76 @@ test('Attacks on friends and the admin panel are refused',async()=>{
  assert.equal((await ben.call('POST','/api/friends/add',{id:annId},{ip:'8.3.0.1'})).status,401)
  assert.equal((await eve.call('POST','/api/friends/add',{id:benId},{ip:'8.3.0.2'})).status,404,'nobody reaches a blocked one')
 })
+
+test('The lab on all the owner\'s devices: chunks, helpers, versions, takeover; refused to others',async()=>{
+ const e=env(),a=site(e),bdev=site(e),stranger=site(e)
+ await a.call('POST','/api/account/register',{login:'boss_share',key:key('a')},{ip:'10.0.0.1'})
+ assert.equal((await stranger.call('POST','/api/account/register',{login:'not_boss',key:key('b')},{ip:'10.0.0.2'})).status,200)
+ e.DB.raw.prepare("UPDATE users SET role='owner' WHERE login='boss_share'").run()
+ bdev.cookie=a.cookie                               // the same owner on another device
+ const A={device:'PC #aaaa',version:'0123456789abcdef'},B={device:'Phone #bbbb',version:'0123456789abcdef'}
+ const job=i=>[`k${i}`,{kind:'game',n:i}]
+ for(const p of ['/api/cloud/lab/sync','/api/cloud/lab/work']){
+  assert.equal((await stranger.call('POST',p,{...A,want:1})).status,403,'not the owner: '+p)
+  assert.equal((await site(e).call('POST',p,{...A,want:1})).status,401)
+  assert.equal((await a.call('POST',p,{...A},{Origin:'https://evil.example'})).status,403,'CSRF: '+p)
+ }
+ assert.equal((await a.call('POST','/api/cloud/lab/lease',A)).status,200)
+ assert.equal((await bdev.call('POST','/api/cloud/lab/sync',{...B,add:[]})).status,409,'only the lab\'s device puts work')
+ assert.equal((await a.call('POST','/api/cloud/lab/work',{...A,want:1})).status,409,'the lab\'s device does not take its own')
+ let w=(await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,want:2})).body
+ assert.deepEqual(w,{lease:{device:A.device,until:w.lease.until},chunks:[],free:0})
+ // Bad work is refused.
+ for(const bad of [{add:[{id:'BAD!',jobs:[job(1)]}]},{add:[{id:'c1',jobs:[]}]},{add:[{id:'c1',jobs:Array.from({length:9},(_,i)=>job(i))}]},
+  {add:[{id:'c1',jobs:[[1,{}]]}]},{add:[{id:'c1',jobs:[['k',{pad:'x'.repeat(170000)}]]}]},{add:'x'},{take:-1},{take:65},{version:'XYZ'}]){
+  const r=await a.call('POST','/api/cloud/lab/sync',{...A,...bad})
+  assert([400,413].includes(r.status),JSON.stringify(bad).slice(0,80)+' → '+r.status)
+ }
+ let s=(await a.call('POST','/api/cloud/lab/sync',{...A,add:[{id:'c1',jobs:[job(1),job(2)]},{id:'c2',jobs:[job(3)]}]})).body
+ assert.deepEqual(s.chunks.map(c=>c.id).sort(),['c1','c2']);assert.deepEqual(s.devices.map(d=>d.device),[B.device],'the phone helps')
+ // Another version of the site: no work for it.
+ w=(await bdev.call('POST','/api/cloud/lab/work',{...B,version:'ffffffffffffffff',threads:4,want:2})).body
+ assert.deepEqual([w.chunks,w.version],[[],A.version])
+ w=(await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,want:1})).body
+ assert.deepEqual(w.chunks,[{id:'c1',jobs:[job(1),job(2)]}],'the oldest first');assert.equal(w.free,1)
+ // Results only for a chunk this device holds.
+ await bdev.call('POST','/api/cloud/lab/work',{...B,device:'Other #cccc',threads:1,results:[{id:'c1',results:[['k1','fake']]}]})
+ await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,results:[{id:'c2',results:[['k3','fake']]}]})
+ s=(await a.call('POST','/api/cloud/lab/sync',A)).body
+ assert.deepEqual(s.results,[],'nobody answered for c1 but its holder; c2 was not taken')
+ await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,results:[{id:'c1',results:[['k1',{r:1}],['k2',{r:2}]]}]})
+ s=(await a.call('POST','/api/cloud/lab/sync',{...A,take:1})).body
+ assert.deepEqual(s.results,[{id:'c1',results:[['k1',{r:1}],['k2',{r:2}]]}])
+ assert.deepEqual(s.taken,[{id:'c2',jobs:[job(3)]}],'a free chunk comes back to the lab\'s device')
+ assert.deepEqual(s.chunks,[]);assert.deepEqual(s.devices.map(d=>[d.device,d.done]),[['Other #cccc',0],[B.device,2]],'played games counted only when taken')
+ // A chunk none of whose games could be played comes back empty: the lab's device plays them itself.
+ await a.call('POST','/api/cloud/lab/sync',{...A,add:[{id:'e1',jobs:[job(9)]}]})
+ assert.deepEqual((await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,want:1})).body.chunks.map(c=>c.id),['e1'])
+ assert.equal((await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,results:[{id:'e1',results:[]}]})).status,200)
+ assert.deepEqual((await a.call('POST','/api/cloud/lab/sync',A)).body.results,[{id:'e1',results:[]}])
+ // A helper that went quiet loses its chunk.
+ await a.call('POST','/api/cloud/lab/sync',{...A,add:[{id:'c3',jobs:[job(4)]}]})
+ assert.equal((await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,want:1})).body.chunks.length,1)
+ e.DB.raw.prepare('UPDATE lab_devices SET seen=seen-100').run()
+ s=(await a.call('POST','/api/cloud/lab/sync',A)).body
+ assert.deepEqual(s.chunks,[{id:'c3',device:null}]);assert.deepEqual(s.devices,[])
+ // The lab's device ran out of time, nobody took over: it goes on. clear drops its chunks.
+ e.DB.raw.prepare('UPDATE lab_lease SET until=0').run()
+ s=(await a.call('POST','/api/cloud/lab/sync',{...A,clear:true})).body
+ assert.deepEqual(s.chunks,[])
+ // Gone for real: the helper sees no lease and takes the lab; the old device is told so.
+ await a.call('POST','/api/cloud/lab/sync',{...A,add:[{id:'c4',jobs:[job(5)]}]})
+ e.DB.raw.prepare('UPDATE lab_lease SET until=0').run()
+ assert.deepEqual((await bdev.call('POST','/api/cloud/lab/work',{...B,threads:4,want:1})).body,{lease:null,chunks:[]})
+ assert.equal((await bdev.call('POST','/api/cloud/lab/lease',B)).status,200)
+ assert.equal((await a.call('POST','/api/cloud/lab/sync',A)).status,409)
+ assert.equal((await a.call('POST','/api/cloud/lab/files',{device:A.device,files:[]})).status,409)
+ assert.deepEqual((await bdev.call('POST','/api/cloud/lab/sync',B)).body.chunks,[],'old chunks are dropped with the old lab')
+ // A lease call without a version keeps it.
+ await bdev.call('POST','/api/cloud/lab/lease',{device:B.device})
+ assert.equal(e.DB.raw.prepare('SELECT version FROM lab_lease').get().version,B.version)
+ // Too much work at once.
+ const many=Array.from({length:64},(_,i)=>({id:'m'+i,jobs:[job(i)]}))
+ for(let i=0;i<4;i++)assert.equal((await bdev.call('POST','/api/cloud/lab/sync',{...B,add:many.map(c=>({...c,id:c.id+'x'+i}))})).status,200)
+ assert.equal((await bdev.call('POST','/api/cloud/lab/sync',{...B,add:[{id:'one',jobs:[job(1)]}]})).status,413)
+})

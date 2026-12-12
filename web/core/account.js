@@ -52,7 +52,7 @@ const Account=(()=>{
   return data
  }
  // The lab in this browser depends on the account (owner: the cloud lab; others: Sandbox only).
- const restartLab=async data=>{if(typeof Backend!=='undefined')await Backend.restart();return data}
+ const restartLab=async data=>{if(typeof Backend!=='undefined'){await Backend.restart();if(data?.role==='owner')Backend.wake()};return data}
 
  return {
   LOGIN_MIN,NICK_MIN,MIN_PASSWORD,

@@ -1,5 +1,8 @@
 ChessCore.start(()=>{
 const $=s=>document.querySelector(s), Chess=ChessCore.Chess, dialog=$('dialog')
+const phone=matchMedia('(max-width:759px), (max-width:950px) and (pointer:coarse) and (orientation:landscape)')
+const mobileDock=$('.mobile-dock')
+let lastPhoneScreen=null
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem('vix.'+k))??d}catch{return d}}
 function save(k,v){try{localStorage.setItem('vix.'+k,JSON.stringify(v))}catch{$('#warning').textContent='Не удалось сохранить данные в браузере.'}}
 const prefs=read('prefs',{coords:true,hints:true,theme:0}), archive=read('archive',[])
@@ -16,18 +19,38 @@ for(const g of [game,...archive])if(g&&g.mode==='bot'&&!g.scale){g.level=Math.mi
 let level=Math.min(5,Math.max(1,prefs.level||2))
 $('#brand').innerHTML=piece('n','w')+'<span>Chess</span>'
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{if(prefs.sound)Effects.unlock()},{passive:true})
-document.querySelectorAll('nav button').forEach(b=>b.insertAdjacentHTML('afterbegin',pcIcon(b.dataset.a)))
+document.querySelectorAll('header nav button, [data-icon]').forEach(b=>b.insertAdjacentHTML('afterbegin',pcIcon(b.dataset.icon||b.dataset.a)))
 $('#player-find').innerHTML=btn('friendlist',pcIcon('player-search')+'<span>Поиск игроков</span> <small>Ник или ID</small>','player-find-button option')
 $('aside').insertAdjacentHTML('beforeend','<p id="warning" role="status"></p>')
 $('#panel').insertAdjacentHTML('afterend','<section id="analysis"></section>')
 
-function modal(title,body){dialog.classList.remove('profile-dialog','settings-dialog');$('article').innerHTML='<h2>'+title+'</h2>'+body;if(!dialog.open)dialog.showModal()}
+function modal(title,body){
+ dialog.classList.remove('profile-dialog','settings-dialog','mobile-more-dialog')
+ const article=dialog.querySelector('article')
+ const previousScroll=dialog.open&&article.firstElementChild?.textContent===title?dialog.scrollTop:0
+ article.innerHTML='<h2 id="chess-dialog-title">'+title+'</h2>'+body
+ if(!dialog.open)dialog.showModal()
+ dialog.scrollTop=previousScroll
+}
+dialog.addEventListener('close',()=>$('#hamburger').setAttribute('aria-expanded','false'))
+function mobileMore(){
+ const sections=[
+  [['learn','book-open','Обучение'],['archive','history','История партий'],['analysis','analysis','Анализ'],['friendlist','friends','Друзья']],
+  [['core','network','Evolution Core'],['lab','flask-conical','Sandbox']],
+  [['profile','ui-player','Профиль'],['security','security','Безопасность'],['settings','settings','Настройки']]
+ ]
+ modal('Разделы',sections.map(group=>'<div class="mobile-more-group">'+group.map(([action,iconKey,label])=>
+  btn(action,pcIcon(iconKey)+'<span>'+label+'</span>','option')).join('')+'</div>').join(''))
+ dialog.classList.add('mobile-more-dialog')
+ $('#hamburger').setAttribute('aria-expanded','true')
+}
 function rebuild(){board=new Chess(game?.start);for(const m of game?.moves.slice(0,cursor)||[])board.move(m);selected=''}
 function live(){return game&&!game.result&&cursor===game.moves.length}
 function isBot(c){return (game?.mode||mode)==='bot'&&c!==(game?.human||(side==='b'?'b':'w'))}
 function player(c){
  const bot=isBot(c), label=bot?(game?.labBot?escapeText(game.labBot.name):'Chess Engine'):(game?.mode||mode)==='bot'?escapeText(shownName()):names[c]
- return avatar(bot)+'<div><strong>'+label+(!bot&&game?.mode==='bot'?ProfileView.flag(me.country):'')+'</strong><small>'+ (bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small></div><span class="timer" id="clock'+c+'"></span>'
+ return avatar(bot)+'<div><strong>'+label+(!bot&&game?.mode==='bot'?ProfileView.flag(me.country):'')+'</strong><small class="player-desktop-meta">'+(bot?(game?.labBot?'Бот лаборатории · гены':'Свой движок · '+levelName(game.level)):names[c]+' фигуры')+'</small>'+
+  (bot?'<small class="mobile-player-meta">'+(game.labBot?'Бот лаборатории':levelName(game.level))+'</small>':'')+'</div><span class="timer" id="clock'+c+'"></span>'
 }
 function draw(){
  const last=board.history({verbose:true}).at(-1), legal=selected&&prefs.hints?board.moves({square:selected,verbose:true}):[]
@@ -92,8 +115,8 @@ function menu(){
   '<div class="pc-shortcuts">'+btn('online',pcIcon('online')+'По сети','option')+btn('choose-bot',pcIcon('bot')+'С ботом','option')+'</div></div>'+
   '<div class="pc-board-preview" aria-hidden="true">'+tiles+'</div></section>'+
   (game&&!game.result?btn('resume',pcIcon('history')+'Продолжить партию','pc-resume option'):'')+
-  '<div class="pc-home-columns"><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+(archive.length?records(4):
-   '<div class="home-first-game">'+pcIcon('local')+'<div><strong>Первая партия</strong><div>'+btn('playmenu','Играть','option')+btn('puzzles','Разминка','option')+'</div></div></div>')+'</section>'+
+  '<div class="pc-home-columns"><section class="mobile-practice"><div><h2>'+pcIcon('puzzle')+'Задачи</h2><p>Разминка по вашему рейтингу</p></div>'+btn('puzzles','Открыть','option')+'</section><section class="recent pc-recent"><div><h2>Последние партии</h2>'+btn('archive','Вся история','secondary')+'</div>'+(archive.length?records(4):
+   '<p class="mobile-empty-history">Сыгранных партий пока нет</p><div class="home-first-game">'+pcIcon('local')+'<div><strong>Первая партия</strong><div>'+btn('playmenu','Играть','option')+btn('puzzles','Разминка','option')+'</div></div></div>')+'</section>'+
   '<section class="pc-friends"><h2>'+pcIcon('friends')+'Друзья</h2>'+btn('friendlist',pcIcon('user-plus')+'Найти игрока','option friend-find')+'</section></div>'
 }
 const verdictMark=row=>{
@@ -142,8 +165,17 @@ let labBot=null
 // After logging in through the front door (core/gate.js): the main menu.
 document.addEventListener('chess-gate',e=>{if(e.detail?.open){dialog.close();screen='menu';shownScreen=null;render()}})
 function render(){
- document.querySelector('.profile').innerHTML=face()+escapeText(shownName())
- document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':navOf[screen]||'playmenu')))
+ const profileButton=document.querySelector('.profile')
+ profileButton.innerHTML=face()+escapeText(shownName())
+ profileButton.setAttribute('aria-label','Профиль: '+shownName())
+ document.querySelectorAll('header nav button').forEach(b=>b.classList.toggle('current',b.dataset.a===(screen==='menu'?'home':navOf[screen]||'playmenu')))
+ const activeDock={menu:'home',setup:'mobileParty',play:'mobileParty',puzzles:'puzzles'}[screen]||'menu'
+ for(const button of mobileDock.querySelectorAll('button')){
+  if(button.dataset.a===activeDock)button.setAttribute('aria-current','page')
+  else button.removeAttribute('aria-current')
+ }
+ if(phone.matches&&lastPhoneScreen!==screen)window.scrollTo(0,0)
+ lastPhoneScreen=screen
  document.body.classList.toggle('noMotion',!prefs.speed)
  const playing=screen==='play'&&!!game
  if(playing&&shownScreen){shownScreen=null;Screens.leave()}
@@ -292,14 +324,19 @@ async function checkReviewReady(){
  if(screen==='play'&&reviewOpen)analysisPanel()
 }
 function analysisPanel(){
- const box=$('#analysis')
+ const box=$('#analysis'),overlay=phone.matches&&reviewOpen&&!!(game.result||game.imported)
+ const previousScroll=overlay?box.scrollTop:0
+ if(overlay){if(box.parentElement!==$('#play .stage'))$('#play .stage').append(box)}
+ else if(box.previousElementSibling!==$('#panel'))$('#panel').after(box)
+ box.classList.toggle('mobile-review-overlay',overlay)
+ $('#board').inert=overlay
  $('main').classList.toggle('analysing',reviewOpen)
  box.replaceChildren()
  if(original)box.innerHTML=btn('restore','Вернуться к разбору','option')
  if(!game.result&&!game.imported)return
  if(!reviewOpen){box.innerHTML+=btn('review','Разбор партии','primary');return}
  const report=partial||game.report
- let html='<h2>Разбор партии</h2>'
+ let html='<div class="review-title"><h2>Разбор партии</h2>'+btn('hideReview','Закрыть','option mobile-review-close')+'</div>'
  if(analysisJob){
   const done=partial?.rows.length||0,total=game.moves.length+1
   html+='<div class="review-progress"><p>Анализ позиций · '+done+' / '+total+'</p><progress value="'+done+'" max="'+total+'" aria-label="Прогресс разбора"></progress></div>'+btn('cancel','Остановить','option')
@@ -331,7 +368,8 @@ function analysisPanel(){
   if(errors)html+='<h3>Где потеряна оценка</h3>'+errors
   html+='<p><small>Потеря указана в процентных пунктах ожидаемого результата. Пороги Chess — 5, 12 и 25 п. п. Оценка зависит от глубины поиска.</small></p>'
  }
- box.innerHTML+=html+btn('hideReview','Свернуть разбор','option')
+ box.innerHTML+=html+btn('hideReview','Свернуть разбор','option review-close-bottom')
+ if(overlay)box.scrollTop=previousScroll
  if(analysisError){const error=document.createElement('p');error.className='error';error.textContent=analysisError;box.append(error)}
  const plot=box.querySelector('.plot'),here=plot?.querySelector('.here')
  if(here)plot.scrollLeft=here.offsetLeft-plot.clientWidth/2
@@ -487,10 +525,12 @@ function replaceGame(fn){
 document.addEventListener('click',async e=>{
  const a=e.target.closest('[data-a]')?.dataset.a
  if(!a)return
- const [key,v]=a.split('-')
+ const [action,v]=a.split('-')
+ const key=action==='mobileParty'?(game?'resume':'playmenu'):action
  if(key!=='menu'){document.querySelector('header').classList.remove('open');$('#hamburger').setAttribute('aria-expanded','false')}
  switch(key){
  case 'menu':{
+  if(phone.matches)return mobileMore()
   const open=document.querySelector('header').classList.toggle('open')
   $('#hamburger').setAttribute('aria-expanded',String(open));return
  }
@@ -509,11 +549,11 @@ document.addEventListener('click',async e=>{
  case 'custom':time=-1;break
  case 'unbot':labBot=null;break
  case 'retryBot':botError='';break
- case 'resume':screen='play';cursor=game.moves.length;reviewOpen=!!game.result;showResult=false;rebuild();break
+ case 'resume':if(action==='mobileParty'&&screen==='play')return;screen='play';cursor=game.moves.length;reviewOpen=action!=='mobileParty'&&!!game.result;showResult=false;rebuild();break
  case 'level':level=prefs.level=+v;save('prefs',prefs);break
  case 'adaptive':prefs.adaptive=!prefs.adaptive;save('prefs',prefs);break
- case 'review':showResult=false;reviewOpen=true;render();$('#analysis').scrollIntoView({block:'nearest'});return
- case 'hideReview':cancelAnalysis();reviewOpen=false;break
+ case 'review':showResult=false;reviewOpen=true;render();if(phone.matches)$('#analysis .mobile-review-close')?.focus({preventScroll:true});else $('#analysis').scrollIntoView({block:'nearest'});return
+ case 'hideReview':cancelAnalysis();reviewOpen=false;render();if(phone.matches)$('#analysis [data-a=review]')?.focus({preventScroll:true});return
  case 'probeReview':reviewReady=null;return analysisPanel()
  case 'analyse':return analyse()
  case 'cancel':cancelAnalysis();break
@@ -608,6 +648,10 @@ dialog.onchange=async e=>{
  if(k==='sound'&&prefs.sound){Effects.unlock();Effects.sound('move')}
  if(screen==='play')draw()
 }
+phone.addEventListener('change',()=>{
+ if(dialog.classList.contains('mobile-more-dialog'))dialog.close()
+ if(screen==='play'&&game){analysisPanel();ribbon()}
+})
 theme();rebuild();render()
 
 

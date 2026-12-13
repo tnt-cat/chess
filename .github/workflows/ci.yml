@@ -93,4 +93,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CHESS_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: scripts/site/deploy.sh
+        run: |
+          scripts/site/deploy.sh | tee "$RUNNER_TEMP/deploy.log"
+          url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | tail -1)
+          echo "LIVE_URL=$url" >> "$GITHUB_ENV"
+      # The site in the internet right after the deploy (owner, 2026-12-13: check everything every time):
+      # it opens on PC and phone, the front door and the «not a robot» check load, the security headers are on,
+      # the accounts Worker refuses requests without a session and from other sites (tests/live-smoke.cjs).
+      - name: Check the live site
+        if: env.HAS_CLOUDFLARE_TOKEN == 'true' && env.LIVE_URL != ''
+        env:
+          CHESS_LIVE: "1"
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund playwright@1.56.1
+          npx --no-install playwright install --with-deps chromium
+          node tests/live-smoke.cjs "$LIVE_URL" dist/site/public/index.html

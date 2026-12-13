@@ -56,6 +56,7 @@ async function get(path,init={}){
   for(const [name,options] of [['PC',{viewport:{width:1366,height:768}}],['phone',devices['iPhone 13']]]){
    const context=await browser.newContext(options),page=await context.newPage(),errors=[]
    page.on('pageerror',e=>errors.push('pageerror: '+e.message))
+   page.on('requestfailed',r=>{if(/challenges\.cloudflare\.com/.test(r.url()))errors.push('failed: '+r.url()+' '+r.failure()?.errorText)})
    // /api/ready answers 404 on Cloudflare (no Rust server there): the page then runs the engine itself.
    page.on('console',m=>{if(m.type()==='error'&&!(/^Failed to load resource/.test(m.text())&&/\/api\//.test(m.location().url)))errors.push('console: '+m.text())})
    await page.goto(base+'/')
@@ -63,8 +64,20 @@ async function get(path,init={}){
    assert(await page.locator('header').isHidden(),name+': nothing but the front door without an account')
    await page.click('#gate [data-x="authview-register"]')
    await page.waitForSelector('#acc-new-login')
-   // The «not a robot» check loads its frame from Cloudflare (allowed by the CSP).
-   if(captcha)await page.waitForSelector('#acc-captcha iframe',{state:'attached',timeout:30000})
+   // The «not a robot» check loads its frame from Cloudflare (allowed by the CSP); the frame may sit in a closed
+   // shadow root, so it is looked for among the page's frames.
+   if(captcha){
+    const end=Date.now()+30000
+    while(!page.frames().some(f=>/^https:\/\/challenges\.cloudflare\.com\//.test(f.url()))){
+     if(Date.now()>end){
+      const state=await page.evaluate(()=>({turnstile:typeof window.turnstile,box:!!document.querySelector('#acc-captcha'),
+       children:document.querySelector('#acc-captcha')?.children.length,message:document.querySelector('#acc-msg')?.textContent,
+       scripts:[...document.scripts].map(s=>s.src).filter(Boolean).filter(s=>!s.startsWith(location.origin))}))
+      throw new Error(name+': the «not a robot» frame did not load · '+JSON.stringify(state)+' · '+JSON.stringify(errors)+' · frames '+JSON.stringify(page.frames().map(f=>f.url())))
+     }
+     await page.waitForTimeout(500)
+    }
+   }
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,name+': no sideways scrolling')
    assert.deepEqual(errors,[],name)
    console.log(name+': ok')

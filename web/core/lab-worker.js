@@ -76,23 +76,37 @@ function day(){
  const d=stats.days[today()]??={ms:0,game:0,task:0,match:0,arena:0,sandbox:0}
  return d
 }
+// Games and puzzles other devices played for this lab: counted there, not here.
+const elsewhereDone={game:0,task:0}
+const kindOf=job=>job?.kind==='puzzle'?'task':'game'
 function countDone(done){
  if(!done)return
  const d=day()
- for(const k of ['game','task','match','arena','sandbox'])d[k]+=Number(done[k])||0
+ for(const k of ['game','task','match','arena','sandbox']){
+  let n=Number(done[k])||0
+  if(k in elsewhereDone){const skip=Math.min(n,elsewhereDone[k]);elsewhereDone[k]-=skip;n-=skip}
+  d[k]+=n
+ }
 }
-// Computing time: a beat every 5 s while the lab works; a long silence means the browser stopped it.
-let lastBeat=0,statsDirty=false
+// Computing time: only while this device really computes (a helper plays a game or the lab plays a unit itself),
+// not while it waits for other devices or the cloud. A long silence of the 5 s timer means the browser stopped
+// the page (sleep, background tab): a break, not computing time.
+let lastBeat=0,statsDirty=false,active=0,busyFrom=0
+function busyOn(){if(!active++)busyFrom=Date.now()}
+function busyOff(){
+ if(active<=0)return
+ if(!--active){
+  const gap=Date.now()-busyFrom
+  if(gap<=BREAK_MS+5000)day().ms+=gap
+  statsDirty=true
+ }
+}
+// Cuts the open stretch, so a long one shows up and is saved.
 function beat(working){
- const t=Date.now()
- if(working){
-  if(lastBeat){
-   const gap=t-lastBeat
-   if(gap>BREAK_MS){stats.breaks.push({from:new Date(lastBeat).toISOString(),to:new Date(t).toISOString()});stats.breaks=stats.breaks.slice(-30)}
-   else day().ms+=gap
-  }
-  lastBeat=t
- }else lastBeat=0
+ const t=Date.now(),gap=lastBeat?t-lastBeat:0
+ if((working||active)&&gap>BREAK_MS){stats.breaks.push({from:new Date(lastBeat).toISOString(),to:new Date(t).toISOString()});stats.breaks=stats.breaks.slice(-30)}
+ if(active){if(gap<=BREAK_MS)day().ms+=t-busyFrom;busyFrom=t}
+ lastBeat=working||active?t:0
  statsDirty=true
 }
 function saveStats(){
@@ -114,6 +128,7 @@ const localHelpers=()=>power.threads>1?power.threads:remoteThreads>0?1:0
 function labHelpers(){if(lab==='open')call('lab_helpers\n'+Math.min(32,localHelpers()+remoteThreads))}
 function stopHelpers(){
  for(const h of helpers)h.terminate()
+ for(let i=inFlight.size;i>0;i--)busyOff()
  helpers=[];idle=[];queue=[];answers=[];inFlight=new Map()
 }
 // The lab's device: its own helpers; another device: helpers for the chunks it took.
@@ -126,9 +141,10 @@ function startHelpers(n=localHelpers()){
   h.onmessage=e=>{
    const {key,result,failed}=e.data||{},job=inFlight.get(key)
    if(!job||job.helper!==h)return
-   inFlight.delete(key)
+   inFlight.delete(key);busyOff()
    // A helper of another device does not retry: the lab's device gets the game back and plays it itself.
    if(lab==='viewer')workDone(key,result,failed)
+   else if(job.copy){if(!failed)copyDone(job.copy,key,result)}
    else if(failed)queue.push([key,job.job])
    else answers.push([key,result??null])
    idle.push(h);pump()
@@ -143,9 +159,10 @@ function pump(){
  while(idle.length>queue.length&&outgoing.length)queue.push(outgoing.shift())
  while(idle.length&&queue.length){
   const h=idle.pop(),[key,job]=queue.shift()
-  inFlight.set(key,{helper:h,job})
+  inFlight.set(key,{helper:h,job});busyOn()
   h.postMessage({key,job})
  }
+ copies()
 }
 
 // ---- IndexedDB: one store, file name → text. Visitors' Sandbox; the owner's lab before the cloud ("chess-lab")
@@ -280,7 +297,7 @@ const SYNC_EVERY=15000,CHUNK=4
 let devices=[],cloudChunks=new Map(),cloudKeys=new Set(),outgoing=[],syncAt=0,syncing=null,shareError='',shareClear=false
 const chunkId=()=>(Date.now().toString(36)+Math.random().toString(36).slice(2,8)).slice(0,16)
 function stopShare(){
- devices=[];cloudChunks=new Map();cloudKeys=new Set();outgoing=[];remoteThreads=0;shareError='';shareClear=true
+ devices=[];cloudChunks=new Map();cloudKeys=new Set();outgoing=[];remoteThreads=0;elsewhereDone.game=elsewhereDone.task=0;shareError='';shareClear=true
 }
 // More games than this device's helpers can start soon: the rest waits for the cloud.
 function share(){
@@ -290,6 +307,36 @@ function share(){
  if(outgoing.length>=CHUNK||(outgoing.length&&Date.now()-syncAt>3000))syncLab()
 }
 function back(chunk){for(const k of chunk.keys)cloudKeys.delete(k)}
+// Games put back for this device: not those it already played or is playing as a copy.
+function requeue(mine,front){
+ const jobs=mine.jobs.filter(([k])=>!mine.answered?.has(k)&&!inFlight.has(k))
+ if(front)queue.unshift(...jobs);else queue.push(...jobs)
+}
+// Nothing left for this device's idle helpers while another device holds games for a while (slow, asleep):
+// they play copies of those games; the first result counts, the later one is dropped.
+const COPY_AFTER=5000
+let copied=0
+function copies(){
+ if(lab!=='open'||!idle.length||queue.length||outgoing.length||!cloudChunks.size)return
+ const now=Date.now()
+ for(const [id,mine] of cloudChunks){
+  if(!mine.since||now-mine.since<COPY_AFTER)continue
+  for(const [key,job] of mine.jobs){
+   if(!idle.length)return
+   if(mine.answered?.has(key)||inFlight.has(key))continue
+   const h=idle.pop()
+   inFlight.set(key,{helper:h,job,copy:id});busyOn()
+   h.postMessage({key,job})
+  }
+ }
+}
+function copyDone(id,key,result){
+ const mine=cloudChunks.get(id)
+ if(!mine)return
+ ;(mine.answered??=new Set()).add(key)
+ answers.push([key,result??null]);copied++
+ if(mine.keys.every(k=>mine.answered.has(k))){cloudChunks.delete(id);back(mine)}
+}
 function syncLab(){
  if(access!=='owner'||lab!=='open')return Promise.resolve()
  return syncing??=(async()=>{
@@ -313,21 +360,29 @@ function syncLab(){
     if(!mine)continue
     cloudChunks.delete(c.id);back(mine)
     const got=new Map((Array.isArray(c.results)?c.results:[]).filter(r=>Array.isArray(r)&&typeof r[0]==='string').map(r=>[r[0],r[1]??null]))
-    for(const [key,job] of mine.jobs)if(got.has(key))answers.push([key,got.get(key)]);else queue.push([key,job])
+    for(const [key,job] of mine.jobs){
+     if(mine.answered?.has(key))continue
+     if(got.has(key)){answers.push([key,got.get(key)]);elsewhereDone[kindOf(job)]++}else if(!inFlight.has(key))queue.push([key,job])
+    }
    }
    for(const c of Array.isArray(d.taken)?d.taken:[]){
     const mine=cloudChunks.get(c?.id)
     if(!mine)continue
-    cloudChunks.delete(c.id);back(mine);queue.unshift(...mine.jobs)
+    cloudChunks.delete(c.id);back(mine);requeue(mine,true)
    }
-   const alive=new Set((Array.isArray(d.chunks)?d.chunks:[]).map(c=>c?.id))
-   for(const [id,mine] of cloudChunks)if(!alive.has(id)){cloudChunks.delete(id);back(mine);queue.push(...mine.jobs)}
+   const alive=new Map((Array.isArray(d.chunks)?d.chunks:[]).map(c=>[c?.id,c?.device]))
+   for(const [id,mine] of cloudChunks){
+    if(!alive.has(id)){cloudChunks.delete(id);back(mine);requeue(mine);continue}
+    // Since when the same device holds it.
+    const by=alive.get(id)
+    if(by!==mine.by){mine.by=by;mine.since=typeof by==='string'&&by?Date.now():0}
+   }
    devices=(Array.isArray(d.devices)?d.devices:[]).filter(x=>x&&typeof x.device==='string').slice(0,32)
    const threads=Math.min(31,devices.reduce((n,x)=>n+Math.max(0,Math.min(64,Number(x.threads)||0)),0))
    if(threads!==remoteThreads){
     const before=localHelpers()
     remoteThreads=threads
-    if(!threads){outgoing=[];for(const [,mine] of cloudChunks)queue.push(...mine.jobs);cloudChunks=new Map();cloudKeys=new Set();shareClear=true}
+    if(!threads){outgoing=[];for(const [,mine] of cloudChunks)requeue(mine);cloudChunks=new Map();cloudKeys=new Set();shareClear=true}
     if(localHelpers()!==before)startHelpers();else labHelpers()
    }
    shareError=''
@@ -355,13 +410,14 @@ async function workRound(){
  work.timer=null
  if(lab!=='viewer'||work.running)return
  work.running=true
- let next=15000
+ let next=15000,results=[]
  try{
-  const results=work.finished.splice(0,16)
+  results=work.finished.splice(0,16)
   const inHand=[...work.chunks.values()].reduce((n,c)=>n+c.pending.size,0)
   const want=Math.max(0,Math.min(16,Math.ceil((helpers.length*2-inHand)/CHUNK)))
   const [s,d]=await cloud('/api/cloud/lab/work',{device:cloudDevice(),version:VERSION,threads:helpers.length,want,results})
-  if(s!==200){work.finished.unshift(...results);throw new Error(d.error||'облако: '+s)}
+  if(s!==200)throw new Error(d.error||'облако: '+s)
+  results=[]
   // The lab's device is gone: this one takes the lab over (from the last cloud save).
   if(!d.lease){
    work.running=false;stopWork()
@@ -378,7 +434,11 @@ async function workRound(){
   pump()
   // Heartbeat every 10 s while holding chunks (a quiet device loses them after 45 s); soon again when more wait.
   next=work.finished.length?0:work.chunks.size?10000:d.free>0?2000:15000
- }catch(e){cloudError='Облако: '+e.message}
+ }catch(e){
+  // Not sent (no network, cloud error): sent again with the next round, sooner than the usual pause.
+  if(lab==='viewer'&&results.length){work.finished.unshift(...results);next=5000}
+  cloudError='Облако: '+e.message
+ }
  finally{work.running=false;if(lab==='viewer'&&!work.timer)workSoon(next)}
 }
 function workDone(k,result,failed){
@@ -465,7 +525,9 @@ function step(){
  try{
   now()
   if(answers.length){call('lab_answer\n'+JSON.stringify(answers));answers=[]}
-  const r=call('lab_tick\n1')
+  busyOn()
+  let r
+  try{r=call('lab_tick\n1')}finally{busyOff()}
   busy=r.busy
   countDone(r.done)
   if(!busy){queue=[];beat(false)}else if(!lastBeat)beat(true)
@@ -508,7 +570,7 @@ async function local(method,path,body){
   await devicePut('power',power)
  }
  return [200,{threads:power.threads,cores:CORES,name:power.name,helpers:helpers.length,queue:queue.length,inFlight:inFlight.size,working:working(),stats,
-  share:{lab,chunks:cloudChunks.size,outgoing:outgoing.length,remoteThreads,devices}}]
+  share:{lab,chunks:cloudChunks.size,held:[...cloudChunks.values()].filter(c=>c.by).length,copied,outgoing:outgoing.length,remoteThreads,devices}}]
 }
 
 // Moves and review need only the module; the lab also needs puzzles and saved files.

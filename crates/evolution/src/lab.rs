@@ -319,6 +319,16 @@ fn err<T>(text: impl Into<String>) -> Result<T, LabError> {
 }
 
 
+/// One arena puzzle or game of one participant.
+#[derive(Clone)]
+struct ArenaUnit {
+    bot: String,
+    skill: String,
+    mode: Mode,
+    item: usize,
+    puzzle: Puzzle,
+}
+
 impl Lab {
     /// Opens (or creates) the lab in `dir`, with puzzles from `puzzles_dir` for the arenas.
     pub fn open(dir: &Path, puzzles_dir: &Path, threads: usize) -> std::io::Result<Arc<Lab>> {
@@ -594,6 +604,8 @@ impl Lab {
             self.run();
             if !self.yielded.load(Ordering::SeqCst) {
                 self.running.store(false, Ordering::SeqCst);
+            } else if self.lock().generations.last().is_some_and(|g| g.stage == "tournament" && g.status != "finished") {
+                self.arenas_ahead();
             }
         } else if self.sandbox_is_running() {
             self.run_sandbox();
@@ -1037,50 +1049,72 @@ impl Lab {
         );
     }
 
-    fn arenas_step(self: &Arc<Self>) {
-        #[derive(Clone)]
-        struct Unit {
-            bot: String,
-            skill: String,
-            mode: Mode,
-            item: usize,
-            puzzle: Puzzle,
-        }
-        let (units, participants, settings) = {
-            let s = self.lock();
-            let g = s.generations.last().unwrap();
-            let done: HashSet<(String, String, usize)> = g.arena.iter().map(|a| (a.bot.clone(), a.skill.clone(), a.item)).collect();
-            let mut units = Vec::new();
-            for bot in &g.participants {
-                for plan in g.arena_plan.iter().filter(|p| p.available) {
-                    for (item, puzzle) in plan.items.iter().enumerate() {
-                        if !done.contains(&(bot.clone(), plan.code.clone(), item)) {
-                            units.push(Unit { bot: bot.clone(), skill: plan.code.clone(), mode: plan.mode, item, puzzle: puzzle.clone() });
-                        }
+    /// Arena units of the latest generation not played yet, its participants and settings.
+    fn arena_units(&self) -> (Vec<ArenaUnit>, Vec<String>, Settings) {
+        let s = self.lock();
+        let g = s.generations.last().unwrap();
+        let done: HashSet<(String, String, usize)> = g.arena.iter().map(|a| (a.bot.clone(), a.skill.clone(), a.item)).collect();
+        let mut units = Vec::new();
+        for bot in &g.participants {
+            for plan in g.arena_plan.iter().filter(|p| p.available) {
+                for (item, puzzle) in plan.items.iter().enumerate() {
+                    if !done.contains(&(bot.clone(), plan.code.clone(), item)) {
+                        units.push(ArenaUnit { bot: bot.clone(), skill: plan.code.clone(), mode: plan.mode, item, puzzle: puzzle.clone() });
                     }
                 }
             }
-            (units, g.participants.clone(), g.settings.clone())
-        };
+        }
+        (units, g.participants.clone(), g.settings.clone())
+    }
+
+    /// One arena unit: points, and the game when the arena plays games.
+    fn arena_work(&self, u: &ArenaUnit, evals: &HashMap<String, Arc<Evaluator>>, settings: &Settings) -> Option<(f64, Option<GameEntry>)> {
+        match u.mode {
+            Mode::Tasks => self.puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop).map(|ok| (if ok { 1.0 } else { 0.0 }, None)),
+            Mode::Games => {
+                // A puzzle starts after the opponent's first move; an evaluated position starts as it is.
+                let prelude: Vec<String> = u.puzzle.moves.first().cloned().into_iter().collect();
+                let solver_white = chess_core::Game::from_uci(&u.puzzle.fen, &prelude).ok()?.current().side() == chess_core::Color::White;
+                let (w, b) = if solver_white { (&evals[&u.bot], &evals[GENESIS]) } else { (&evals[GENESIS], &evals[&u.bot]) };
+                let record = self.play(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
+                let points = if solver_white { record.white_points() } else { 1.0 - record.white_points() };
+                let (white, black) = if solver_white { (u.bot.clone(), GENESIS.to_string()) } else { (GENESIS.to_string(), u.bot.clone()) };
+                Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · {} {}", u.skill, if u.puzzle.moves.is_empty() { "позиция" } else { "задача" }, u.puzzle.id), record })))
+            }
+        }
+    }
+
+    /// Browser, tournament waiting for its last games: idle helpers play arena games and puzzles ahead (the arenas
+    /// do not depend on the tournament). Their results wait in `Remote` until the arenas stage asks for them.
+    fn arenas_ahead(&self) {
+        let helpers = self.remote().helpers;
+        // Only as many as keep the helpers busy: the tournament's next games are not held up behind them.
+        if helpers == 0 || self.remote().waiting() >= helpers || self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let (units, participants, settings) = self.arena_units();
+        let evals = self.evaluators(&participants);
+        self.remote().ahead = true;
+        for u in &units {
+            {
+                let r = self.remote();
+                if r.waiting() > helpers || r.ahead_count() >= crate::remote::MAX_AHEAD {
+                    break;
+                }
+            }
+            let _ = self.arena_work(u, &evals, &settings);
+        }
+        self.remote().ahead = false;
+    }
+
+    fn arenas_step(self: &Arc<Self>) {
+        let (units, participants, settings) = self.arena_units();
         let evals = self.evaluators(&participants);
         let finished = self.parallel(
             "arena",
             &units,
             &self.stop,
-            |u| match u.mode {
-                Mode::Tasks => self.puzzle(&u.puzzle.fen, &u.puzzle.moves, &evals[&u.bot], settings.nodes, &self.stop)
-                    .map(|ok| (if ok { 1.0 } else { 0.0 }, None)),
-                Mode::Games => {
-                    // A puzzle starts after the opponent's first move; an evaluated position starts as it is.
-                    let prelude: Vec<String> = u.puzzle.moves.first().cloned().into_iter().collect();
-                    let solver_white = chess_core::Game::from_uci(&u.puzzle.fen, &prelude).ok()?.current().side() == chess_core::Color::White;
-                    let (w, b) = if solver_white { (&evals[&u.bot], &evals[GENESIS]) } else { (&evals[GENESIS], &evals[&u.bot]) };
-                    let record = self.play(&u.puzzle.fen, &prelude, w, b, settings.nodes, settings.arena_plies, &self.stop)?;
-                    let points = if solver_white { record.white_points() } else { 1.0 - record.white_points() };
-                    let (white, black) = if solver_white { (u.bot.clone(), GENESIS.to_string()) } else { (GENESIS.to_string(), u.bot.clone()) };
-                    Some((points, Some(GameEntry { id: String::new(), white, black, context: format!("{} · {} {}", u.skill, if u.puzzle.moves.is_empty() { "позиция" } else { "задача" }, u.puzzle.id), record })))
-                }
-            },
+            |u| self.arena_work(u, &evals, &settings),
             |u, (points, game)| {
                 let mut s = self.lock();
                 let g = s.generations.last_mut().unwrap();
@@ -1092,6 +1126,7 @@ impl Lab {
         if !finished {
             return;
         }
+        self.remote().forget_ahead();
         let mut s = self.lock();
         let g = s.generations.last_mut().unwrap();
         Lab::score(g);
@@ -2070,6 +2105,59 @@ mod tests {
         assert_eq!(lab.answer_jobs(jobs.iter().map(|(k, _)| (k.clone(), Value::Null)).collect()), 0);
         assert!(!lab.tick(1));
         assert_eq!(lab.generation("G2").unwrap()["summary"]["status"], "paused");
+    }
+
+    /// Slow helpers (one answer per tick): while the tournament waits for its last games, idle helpers play arena
+    /// puzzles ahead; the arenas use those answers and score exactly as a lab that waited.
+    #[test]
+    fn idle_helpers_play_arenas_ahead_with_the_same_scores() {
+        use crate::store::MemoryStore;
+        let puzzles = arenas::load_puzzles(&puzzles_dir());
+        let lab = Lab::open_with(Arc::new(MemoryStore::default()), puzzles, 0).unwrap();
+        lab.set_helpers(4);
+        lab.start(Some(Settings { size: 4, ..tiny() })).unwrap();
+        let stop = AtomicBool::new(false);
+        let (mut queue, mut ahead, mut rounds) = (Vec::new(), 0, 0);
+        let mut asked: HashSet<String> = HashSet::new();
+        while lab.tick(1) || !queue.is_empty() {
+            let stage = lab.lock().generations[0].stage.clone();
+            let jobs = lab.take_jobs();
+            for (k, _) in &jobs {
+                assert!(asked.insert(k.clone()), "a game or puzzle asked twice (its result was dropped before use), stage {stage}, ahead {ahead}: {}", &k[..k.len().min(120)]);
+            }
+            if stage == "tournament" {
+                ahead += jobs.iter().filter(|(_, j)| matches!(j, remote::Job::Puzzle { .. })).count();
+            }
+            queue.extend(jobs);
+            let answers: Vec<(String, Value)> = queue.drain(..1.min(queue.len())).map(|(k, j)| (k, j.run(&stop))).collect();
+            lab.answer_jobs(answers);
+            rounds += 1;
+            assert!(rounds < 20000, "a tiny generation ends");
+        }
+        assert!(ahead > 0, "arena puzzles asked during the tournament");
+        assert_eq!(lab.remote().ahead_count(), 0, "nothing kept after the arenas");
+        let (g, units) = {
+            let s = lab.lock();
+            let g = s.generations[0].clone();
+            let units: Vec<(ArenaUnit, f64)> = g
+                .arena
+                .iter()
+                .map(|a| {
+                    let plan = g.arena_plan.iter().find(|p| p.code == a.skill).unwrap();
+                    (ArenaUnit { bot: a.bot.clone(), skill: a.skill.clone(), mode: plan.mode, item: a.item, puzzle: plan.items[a.item].clone() }, a.points)
+                })
+                .collect();
+            (g, units)
+        };
+        assert_eq!(g.status, "finished");
+        assert_eq!(units.len(), g.participants.len() * g.arena_plan.iter().filter(|p| p.available).map(|p| p.items.len()).sum::<usize>());
+        // The same arenas played here, without helpers: the same points.
+        lab.set_helpers(0);
+        let evals = lab.evaluators(&g.participants);
+        for (u, points) in &units {
+            let (again, _) = lab.arena_work(u, &evals, &g.settings).unwrap();
+            assert_eq!(again, *points, "{} {} {}", u.bot, u.skill, u.item);
+        }
     }
 
     #[test]

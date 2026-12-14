@@ -119,11 +119,34 @@ const local=!!process.env.CHESS_STATIC
   await page.fill('#labSize','4');await page.fill('#labNodes','500')
   await page.click('[data-x="start"]')
   const started=Date.now()
+  if(local){
+   // Once the helper has sent some games, it loses the network right after taking new ones: a few seconds
+   // later the lab's idle device plays copies of them. Back online, its late results are not counted twice.
+   let cut='no'
+   await helperContext.route('**/api/cloud/lab/work',async route=>{
+    if(cut==='yes')return route.abort('internetdisconnected')
+    const response=await route.fetch(),json=await response.json()
+    if(cut==='armed'&&json.chunks?.length)cut='yes'
+    await route.fulfill({response,json})
+   })
+   await until(async()=>(await Data.lab()).cloud?.helpers?.[0]?.done>0,120000)
+   cut='armed'
+   for(const end=Date.now()+120000;cut!=='yes';await page.waitForTimeout(500))if(Date.now()>end)throw new Error('timeout: the helper took no games after its first results')
+   await until(async()=>(await Data.power()).share?.copied>0,60000)
+   await helperContext.unroute('**/api/cloud/lab/work')
+  }
   await until(async()=>{const l=await Data.lab();return !l.demo&&!l.running&&l.generations.at(-1)?.status==='finished'},180000)
   console.log('generation: '+Math.round((Date.now()-started)/1000)+' s')
   if(local){
    // The helper played some of the games, and the lab's device knows it.
    await until(async()=>(await Data.lab()).cloud?.helpers?.[0]?.done>0,60000)
+   // Statistics: each device counts only the games it played and the time it really computed (not the wall
+   // clock while waiting for the other one).
+   const wall=Date.now()-started
+   const [mine,theirs]=await Promise.all([page,helperContext.pages()[0]].map(x=>x.evaluate(async()=>Object.values((await Data.power()).stats.days)[0])))
+   assert(theirs.game>0&&theirs.ms>1000&&theirs.ms<=wall+10000,'helper '+JSON.stringify(theirs))
+   assert(mine.ms>1000&&mine.ms<=wall+10000,'lab device '+JSON.stringify(mine))
+   console.log('games: this device '+mine.game+', helper '+theirs.game+', time '+Math.round(mine.ms/1000)+' s / '+Math.round(theirs.ms/1000)+' s')
    await helperContext.close()
    await page.evaluate(()=>Data.power({threads:2}))
   }

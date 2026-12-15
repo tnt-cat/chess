@@ -1,0 +1,28 @@
+{
+ "version": "lichess-evals-v1",
+ "source": "https://database.lichess.org/lichess_db_eval.jsonl.zst",
+ "licence": "CC0",
+ "linesRead": 3000000,
+ "minDepth": 20,
+ "files": [
+  {
+   "file": "positional.json",
+   "category": "positional",
+   "count": 300
+  },
+  {
+   "file": "conversion.json",
+   "category": "conversion",
+   "count": 300
+  },
+  {
+   "file": "survival.json",
+   "category": "survival",
+   "count": 299
+  }
+ ],
+ "checked": {
+  "by": "scripts/evals/check.cjs",
+  "dropped": 1
+ }
+}

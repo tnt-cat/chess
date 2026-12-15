@@ -1,0 +1,397 @@
+{
+ "demo": true,
+ "about": "ДЕМО-данные Evolution Core: боты, поколение и турнир Lite из 4 ботов. Все имена и числа выдуманы для макетов; настоящие придут с аренами (этап 5) и эволюцией (этап 7).",
+ "bots": [
+  {
+   "id": "bot-orion",
+   "name": "ORION",
+   "version": "G1-v1",
+   "generation": {
+    "born": "G1",
+    "active": "G1"
+   },
+   "bracket": "UB",
+   "status": "active",
+   "elo": {
+    "value": 1420,
+    "interval": [
+     1380,
+     1460
+    ],
+    "kind": "internal",
+    "limit": "nodes:20000"
+   },
+   "titles": [
+    {
+     "code": "oracle",
+     "place": 1,
+     "scope": "generation",
+     "generation": "G1",
+     "active": true,
+     "date": "2026-12-09"
+    }
+   ],
+   "skills": [
+    {
+     "code": "attack",
+     "score": 61,
+     "interval": [
+      52,
+      70
+     ],
+     "n": 20
+    },
+    {
+     "code": "defense",
+     "score": 48,
+     "interval": [
+      39,
+      57
+     ],
+     "n": 20
+    },
+    {
+     "code": "tactical",
+     "score": 74,
+     "interval": [
+      66,
+      81
+     ],
+     "n": 100
+    }
+   ],
+   "parent": "genesis-000",
+   "teachers": [],
+   "mutations": [
+    "temperature +10%"
+   ],
+   "weights": "kept",
+   "playable": true
+  },
+  {
+   "id": "bot-phantom",
+   "name": "PHANTOM",
+   "version": "G1-v1",
+   "generation": {
+    "born": "G1",
+    "active": "G1"
+   },
+   "bracket": "LB1",
+   "status": "active",
+   "elo": {
+    "value": 1390,
+    "interval": [
+     1350,
+     1430
+    ],
+    "kind": "internal",
+    "limit": "nodes:20000"
+   },
+   "titles": [
+    {
+     "code": "guardian",
+     "place": 2,
+     "scope": "generation",
+     "generation": "G1",
+     "active": true,
+     "date": "2026-12-09"
+    }
+   ],
+   "skills": [
+    {
+     "code": "attack",
+     "score": 45,
+     "interval": [
+      36,
+      54
+     ],
+     "n": 20
+    },
+    {
+     "code": "defense",
+     "score": 66,
+     "interval": [
+      57,
+      74
+     ],
+     "n": 20
+    },
+    {
+     "code": "tactical",
+     "score": 58,
+     "interval": [
+      49,
+      66
+     ],
+     "n": 100
+    }
+   ],
+   "parent": "genesis-000",
+   "teachers": [
+    "bot-orion"
+   ],
+   "mutations": [],
+   "weights": "kept",
+   "playable": true
+  },
+  {
+   "id": "bot-nova",
+   "name": "NOVA",
+   "version": "G1-v1",
+   "generation": {
+    "born": "G1",
+    "active": "G1"
+   },
+   "bracket": "LB2",
+   "status": "active",
+   "elo": {
+    "value": 1350,
+    "interval": [
+     1305,
+     1395
+    ],
+    "kind": "internal",
+    "limit": "nodes:20000"
+   },
+   "titles": [],
+   "skills": [
+    {
+     "code": "attack",
+     "score": 55,
+     "interval": [
+      46,
+      64
+     ],
+     "n": 20
+    },
+    {
+     "code": "defense",
+     "score": 41,
+     "interval": [
+      32,
+      50
+     ],
+     "n": 20
+    },
+    {
+     "code": "tactical",
+     "score": 52,
+     "interval": [
+      43,
+      61
+     ],
+     "n": 100
+    }
+   ],
+   "parent": "genesis-000",
+   "teachers": [],
+   "mutations": [
+    "search depth +1"
+   ],
+   "weights": "kept",
+   "playable": true
+  },
+  {
+   "id": "bot-ember",
+   "name": "EMBER",
+   "version": "G1-v1",
+   "generation": {
+    "born": "G1",
+    "active": "G1"
+   },
+   "bracket": "LB2",
+   "status": "active",
+   "elo": {
+    "value": 1290,
+    "interval": [
+     1240,
+     1340
+    ],
+    "kind": "internal",
+    "limit": "nodes:20000"
+   },
+   "titles": [],
+   "skills": [
+    {
+     "code": "attack",
+     "score": 39,
+     "interval": [
+      30,
+      48
+     ],
+     "n": 20
+    },
+    {
+     "code": "defense",
+     "score": 44,
+     "interval": [
+      35,
+      53
+     ],
+     "n": 20
+    },
+    {
+     "code": "tactical",
+     "score": 47,
+     "interval": [
+      38,
+      56
+     ],
+     "n": 100
+    }
+   ],
+   "parent": "genesis-000",
+   "teachers": [],
+   "mutations": [],
+   "weights": "kept",
+   "playable": true
+  }
+ ],
+ "generations": [
+  {
+   "id": "G1",
+   "status": "running",
+   "mode": "lite",
+   "size": 4,
+   "startedAt": "2026-12-09T10:00:00Z",
+   "finishedAt": null,
+   "tournament": "T-G1",
+   "champion": null,
+   "alpha": null,
+   "dataset": "demo-dataset-1"
+  }
+ ],
+ "tournaments": [
+  {
+   "id": "T-G1",
+   "generation": "G1",
+   "format": "triple-elimination",
+   "status": "running",
+   "limit": "nodes:20000",
+   "participants": [
+    "bot-orion",
+    "bot-phantom",
+    "bot-nova",
+    "bot-ember"
+   ],
+   "matches": [
+    {
+     "id": "M1",
+     "round": 1,
+     "bracket": "UB",
+     "a": "bot-orion",
+     "b": "bot-phantom",
+     "status": "finished",
+     "winner": "bot-orion",
+     "games": [
+      {
+       "white": "bot-orion",
+       "black": "bot-phantom",
+       "result": "1-0"
+      },
+      {
+       "white": "bot-phantom",
+       "black": "bot-orion",
+       "result": "1/2-1/2"
+      }
+     ]
+    },
+    {
+     "id": "M2",
+     "round": 1,
+     "bracket": "UB",
+     "a": "bot-nova",
+     "b": "bot-ember",
+     "status": "finished",
+     "winner": "bot-nova",
+     "games": [
+      {
+       "white": "bot-nova",
+       "black": "bot-ember",
+       "result": "1-0"
+      },
+      {
+       "white": "bot-ember",
+       "black": "bot-nova",
+       "result": "0-1"
+      }
+     ]
+    },
+    {
+     "id": "M3",
+     "round": 2,
+     "bracket": "UB",
+     "a": "bot-orion",
+     "b": "bot-nova",
+     "status": "finished",
+     "winner": "bot-orion",
+     "games": [
+      {
+       "white": "bot-orion",
+       "black": "bot-nova",
+       "result": "1/2-1/2"
+      },
+      {
+       "white": "bot-nova",
+       "black": "bot-orion",
+       "result": "0-1"
+      }
+     ]
+    },
+    {
+     "id": "M4",
+     "round": 2,
+     "bracket": "LB1",
+     "a": "bot-phantom",
+     "b": "bot-ember",
+     "status": "finished",
+     "winner": "bot-phantom",
+     "games": [
+      {
+       "white": "bot-phantom",
+       "black": "bot-ember",
+       "result": "1-0"
+      },
+      {
+       "white": "bot-ember",
+       "black": "bot-phantom",
+       "result": "1/2-1/2"
+      }
+     ]
+    },
+    {
+     "id": "M5",
+     "round": 3,
+     "bracket": "LB1",
+     "a": "bot-nova",
+     "b": "bot-phantom",
+     "status": "finished",
+     "winner": "bot-phantom",
+     "games": [
+      {
+       "white": "bot-nova",
+       "black": "bot-phantom",
+       "result": "0-1"
+      },
+      {
+       "white": "bot-phantom",
+       "black": "bot-nova",
+       "result": "1/2-1/2"
+      }
+     ]
+    },
+    {
+     "id": "M6",
+     "round": 3,
+     "bracket": "LB2",
+     "a": "bot-ember",
+     "b": "bot-nova",
+     "status": "planned",
+     "winner": null,
+     "games": []
+    }
+   ],
+   "champion": null
+  }
+ ]
+}

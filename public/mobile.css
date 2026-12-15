@@ -1,0 +1,279 @@
+/* The phone shell shares the live screens and actions with the desktop layout. */
+.mobile-dock,.mobile-search,.mobile-practice,.mobile-empty-history,
+.mobile-review-close,.mobile-bracket-routes,.mobile-hall-titles,.mobile-player-meta { display:none; }
+
+@media (max-width:759px), (max-width:950px) and (pointer:coarse) and (orientation:landscape) {
+ :root {
+  --phone-accent:#e2c39f;
+  --phone-gutter:max(clamp(10px,3.6vw,19px),env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));
+  --phone-safe-top:env(safe-area-inset-top,0px);
+  --phone-safe-bottom:env(safe-area-inset-bottom,0px);
+  --phone-header:calc(54px + var(--phone-safe-top));
+  --phone-dock:calc(62px + var(--phone-safe-bottom));
+ }
+ html { scroll-padding-top:calc(var(--phone-header) + 8px);scroll-padding-bottom:calc(var(--phone-dock) + 8px); }
+ body { padding:0 0 calc(var(--phone-dock) + 4px);min-width:0; }
+ body.gated { padding:0; }
+ body header {
+  position:sticky;inset:0 0 auto;width:auto;z-index:10;
+  padding:var(--phone-safe-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background:#292f34;border-bottom:1px solid #4b5352;
+ }
+ body header .bar {
+  min-height:53px;height:auto;max-width:650px;padding:4px var(--phone-gutter);
+  display:flex;gap:6px;flex-direction:row;flex-wrap:nowrap;align-items:center;overflow:visible;
+ }
+ body header #brand { display:flex;font:31px/.95 Georgia,serif;letter-spacing:-.055em;padding:3px 0; }
+ header #brand svg { display:none; }
+ header nav,header.open nav { display:none; }
+ header .mobile-search {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  min-height:44px;margin-inline-start:auto;padding:3px 7px;font-size:13px;color:#e1ded5;
+ }
+ header .mobile-search .pc-icon { width:23px;height:23px; }
+ header .profile {
+  order:0;margin:0;min-width:44px;min-height:44px;max-width:none;padding:2px;
+  justify-content:center;overflow:visible;font-size:0;gap:0;
+ }
+ header .profile .face { width:35px;height:35px;border-radius:11px; }
+ header .profile .face :is(img,svg) { width:27px;height:27px; }
+ #player-find { display:none; }
+
+ .mobile-dock {
+  position:fixed;z-index:12;inset:auto 0 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  width:100%;min-height:var(--phone-dock);height:auto;padding:5px max(var(--phone-gutter),env(safe-area-inset-right)) max(5px,var(--phone-safe-bottom)) max(var(--phone-gutter),env(safe-area-inset-left));
+  gap:5px;background:#282f35;border-top:1px solid #484f51;
+ }
+ .mobile-dock button,.mobile-dock button:first-child,.mobile-dock #hamburger {
+  display:flex;flex-direction:column;justify-content:center;align-items:center;order:0;
+  min-width:0;min-height:48px;height:auto;padding:3px 2px;gap:2px;
+  border:1px solid transparent;border-radius:12px;color:#bdc4c6;font-size:12px;line-height:1.15;
+ }
+ .mobile-dock button[aria-current=page] { color:#f3d5b7;background:#45403d;border-color:#615750; }
+ .mobile-dock .pc-icon { display:block;width:23px;height:23px; }
+ body.gated .mobile-dock { display:none; }
+
+ #lobby,main:not([hidden]),main.analysing:not([hidden]) {
+  width:min(calc(100% - 2 * var(--phone-gutter)),610px);min-width:0;margin:12px auto 25px;
+ }
+ #lobby .screen,main :is(#play,aside) { min-width:0; }
+ .screen-head { align-items:center;gap:7px;margin-bottom:12px; }
+ .screen-head h1 { font-size:27px; }
+ .screen-head .stats { min-width:0; }
+ .screen :is(input:not([type=checkbox]):not([type=radio]),select,textarea),
+ dialog :is(input:not([type=checkbox]):not([type=radio]),select,textarea) { font-size:16px; }
+ .screen button:not(.sq),.screen summary { min-height:42px; }
+
+ .pc-home {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(104px,.75fr);align-items:center;gap:9px;
+  padding:13px 14px;border-radius:18px;
+  background:radial-gradient(ellipse at 80% 25%,#626056,transparent 68%),#393e3d;
+ }
+ .pc-home h1 { margin-bottom:10px;font-size:clamp(26px,8vw,40px); }
+ .pc-home .primary { min-height:44px;min-width:102px;background:var(--phone-accent);color:#322922; }
+ .pc-home .pc-shortcuts { display:none; }
+ .pc-board-preview { width:min(100%,160px);border-width:4px;border-radius:9px; }
+ .pc-home-columns { grid-template-columns:minmax(0,1fr);gap:9px;margin-top:9px; }
+ .pc-home-columns .pc-friends { grid-row:2;border-radius:14px;background:#30393d; }
+ .pc-home-columns .pc-recent { grid-row:3;padding:11px 12px;border-radius:14px;background:#30393d; }
+ .mobile-practice {
+  display:flex;align-items:center;justify-content:space-between;gap:7px;
+  min-width:0;padding:11px 12px;border-radius:14px;background:#3a4545;
+ }
+ .mobile-practice h2 { display:flex;align-items:center;gap:6px;margin:0;font-size:17px; }
+ .mobile-practice p { margin:1px 0 0;font-size:13px; }
+ .mobile-practice .option,.friend-find { min-height:44px; }
+ .pc-home-columns .home-first-game { display:none; }
+ .mobile-empty-history { display:block;margin:4px 0 2px;color:var(--dim);font-size:13px; }
+ .pc-recent h2,.pc-friends h2 { font-size:17px; }
+ .pc-recent .secondary { min-height:42px;white-space:nowrap; }
+ .record.choice { grid-template-columns:23px 29px minmax(0,1fr) auto;gap:5px;min-height:48px; }
+ .record-name strong { display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+
+ /* Bottom sheets, including the approved More menu and the game mode picker. */
+ dialog {
+  position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,560px);max-width:100%;
+  max-height:calc(100dvh - var(--phone-safe-top) - 9px);overflow:auto;
+  padding:16px var(--phone-gutter) max(16px,var(--phone-safe-bottom));
+  border-radius:20px 20px 0 0;background:#303940;overscroll-behavior:contain;
+ }
+ dialog > form[method=dialog] { position:sticky;float:right;top:0;z-index:2;margin:-4px 0 1px 5px; }
+ dialog > form[method=dialog] > button { min-width:44px;min-height:44px;background:#3b454a; }
+ dialog article { min-width:0; }
+ dialog article > h2:first-child { padding-top:6px;margin:0 45px 12px 0;font-size:24px; }
+ dialog article :is(.option,.primary,.line) { min-height:44px; }
+ dialog .mobile-more-group { display:grid;grid-template-columns:minmax(0,1fr);gap:3px; }
+ dialog .mobile-more-group + .mobile-more-group { border-top:1px solid #576161;margin-top:7px;padding-top:7px; }
+ .mobile-more-group .option { justify-content:flex-start;min-width:0;gap:8px;background:#39454a;border-color:transparent; }
+ .mobile-more-group .pc-icon { width:24px;height:24px; }
+ .pc-mode-list button { min-height:49px; }
+ .pc-online .row .option { min-height:44px;padding-inline:3px; }
+ .pc-end-actions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px; }
+ .pc-end-actions .option { font-size:14px;padding-inline:4px;gap:4px; }
+
+ main:not([hidden]),main.analysing:not([hidden]) { display:grid;grid-template-columns:minmax(0,1fr);gap:8px; }
+ main.analysing #play { position:static;width:100%; }
+ main #play { display:grid;grid-template-columns:minmax(0,1fr);width:100%; }
+ main #play .stage { position:relative;min-width:0; }
+ main #board { width:100%;margin:4px 0;aspect-ratio:1;border-radius:8px; }
+ main .player { min-height:42px;height:auto;gap:7px;padding:1px 0; }
+ main .player .avatar { width:33px;height:33px; }
+ main .player > div { min-width:0; }
+ main .player strong { display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.13; }
+ main .player .player-desktop-meta { display:none; }
+ main .player .mobile-player-meta { display:block;font-size:11px;line-height:1.2; }
+ main .timer { min-width:77px;margin-inline-start:auto;padding:4px 7px;font-size:23px; }
+ main:not([hidden]) aside { width:100%;gap:6px;margin:0; }
+ main aside #panel { padding:4px 7px; }
+ main aside .pc-match-head .status { font-size:13px;text-align:left; }
+ main aside .pc-match-head .pc-more { min-width:44px;min-height:42px;padding:3px; }
+ main aside #tools { display:none; }
+ #ribbon { min-width:0;padding:4px 6px;border-radius:10px; }
+ #ribbon .track { flex-flow:row nowrap;gap:4px;min-height:40px;max-height:none;overflow-x:auto;scrollbar-width:none; }
+ #ribbon .track::-webkit-scrollbar { display:none; }
+ #ribbon .track button { min-height:38px;padding:4px 9px;font-size:13px; }
+ #ribbon .track .move-verdict { width:20px;height:20px; }
+ main #analysis > .primary { width:100%;min-height:44px;padding:8px; }
+ main #analysis.mobile-review-overlay {
+  position:absolute;inset:4px 0;z-index:8;width:100%;height:auto;max-height:100%;
+  padding:0 10px 10px;margin:0;background:#303a40;overflow:auto;overscroll-behavior:contain;box-shadow:0 4px 22px #171c24b0;
+ }
+ .mobile-review-overlay .review-title {
+  position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:5px;
+  padding:6px 0;background:#303a40;border-bottom:1px solid #55605f;
+ }
+ .mobile-review-overlay .review-title h2 { margin:0;font-size:19px; }
+ .mobile-review-overlay .mobile-review-close { display:inline-flex;min-height:42px;margin:0; }
+ .mobile-review-overlay .review-close-bottom { display:none; }
+ .mobile-review-overlay .plot { height:82px;min-width:0; }
+ .mobile-review-overlay .report-chart button { min-width:12px; }
+ .mobile-review-overlay .entry { min-height:43px; }
+ main .config { margin-inline:auto; }
+
+ /* Access screens keep the board below the form. */
+ body.gated #gate { width:min(100%,470px);padding:calc(9px + var(--phone-safe-top)) 11px max(13px,var(--phone-safe-bottom)); }
+ #gate .account-front-door { display:grid;grid-template-columns:minmax(0,1fr);min-height:0;max-width:470px;border-radius:18px; }
+ #gate .entry-panel,#gate .entry-visual { grid-column:1;grid-row:auto; }
+ #gate .entry-panel { grid-row:1;width:100%;padding:17px 15px 13px; }
+ #gate .entry-heading { margin-bottom:15px; }
+ #gate .entry-heading h1 { font-size:36px; }
+ #gate .entry-form { gap:9px; }
+ #gate .entry-form input { font-size:16px;min-height:45px;margin:0; }
+ #gate .entry-form .entry-submit { min-height:46px;margin-top:3px; }
+ #gate .entry-switch { min-height:33px; }
+ #gate .entry-link { min-height:36px; }
+ #gate .entry-visual { padding:12px 0 10px;gap:10px; }
+ #gate .entry-brand { padding-inline:15px; }
+ #gate .entry-brand strong { font-size:30px; }
+ #gate .entry-board-wrap { width:min(calc(100% - 33px),320px); }
+ #gate .entry-reset { margin-top:2px;min-height:40px; }
+ .entry-captcha { min-width:0; }
+
+ .profile-dialog .profile-cover { grid-template-columns:52px minmax(0,1fr);align-items:center;gap:7px; }
+ .profile-cover .face { width:50px;height:50px; }
+ .profile-cover .profile-own { grid-column:1/-1;gap:4px; }
+ .profile-own .option { min-height:44px;padding-inline:6px; }
+ .profile-own .option .pc-icon { width:19px;height:19px; }
+ .profile-metrics.compact { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .profile-metrics.compact > div { min-height:55px;padding:5px 7px; }
+ .profile-metrics.compact dt { font-size:12px; }
+ .profile-modes { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px; }
+ .profile-modes .option { padding:3px 2px;gap:2px;font-size:12px; }
+ .profile-modes .pc-icon { width:18px;height:18px; }
+ .profile-chart { padding-inline:4px;gap:2px; }
+ .profile-day { min-width:0;padding-inline:1px; }
+ .profile-day span { font-size:10px; }
+ .player-flag { flex:none; }
+ .settings-grid,.account-cards { grid-template-columns:minmax(0,1fr); }
+ .security-card :is(select,input) { min-width:0; }
+
+ .puzzle-head { align-items:center; }
+ .puzzle-head > div { flex:1 1 auto; }
+ .puzzle-head > button { order:1; }
+ .puzzle-head .puzzle-stats { order:2;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr)); }
+ .puzzle-stats > div { min-width:0;padding:5px 6px; }
+ .puzzle-stats dt { gap:3px;font-size:11px;white-space:nowrap; }
+ .puzzle-stats .pc-icon { width:15px;height:15px; }
+ .puzzle-layout { grid-template-columns:minmax(0,1fr);gap:9px; }
+ .puzzle-side h2 { margin-bottom:7px; }
+ .puzzle-side select { min-height:42px; }
+ .puzzle-warmup { padding:13px; }
+ .puzzle-warmup .primary { min-height:45px;width:auto;margin:0; }
+ .puzzle-choice-list { grid-template-columns:repeat(2,minmax(0,1fr));gap:5px; }
+ .puzzle-choice { min-height:54px;padding:5px 6px;gap:4px; }
+ .puzzle-choice .pc-icon { width:21px;height:21px; }
+ .puzzle-choice strong { font-size:13px;line-height:1.1; }
+ .puzzle-actions .primary { min-height:44px; }
+ .friends-search .primary { min-height:44px; }
+ .friend-actions .option,.friend-actions .primary { min-height:42px; }
+ .friends :is(.friend-panel,.friend-person) { overflow-wrap:anywhere; }
+ .admin-users li { overflow-wrap:anywhere; }
+
+ /* Evolution keeps its topology centred. Long text and broad tables stay inside their cards. */
+ .core .lab-tabs { flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-inline:contain;touch-action:pan-x pan-y; }
+ .core .lab-tabs button { min-height:43px; }
+ .core .screen-head .stats { margin-left:auto; }
+ .evo-bracket { padding:7px; }
+ .evo-stage { width:100%;height:clamp(256px,82vw,360px); }
+ .core .evo-stage .evo-node { min-height:0; }
+ .evo-stage .evo-node strong { font-size:clamp(7px,2.55cqw,11px); }
+ .evo-stage .evo-node small { font-size:8px; }
+ .evo-routes .evo-route-line { stroke-width:1.6; }
+ .evo-heading { margin-bottom:6px; }
+ .evo-heading h2 { font-size:18px; }
+ .evo-heading-actions button { min-height:40px; }
+ .evo-match,.evo-game { min-width:0; }
+ .evo-detail { padding:7px; }
+ .evo-route-popover { padding:7px; }
+ .mobile-bracket-routes { display:block;padding:1px 0 6px; }
+ .mobile-bracket-routes summary { display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--dim);padding:2px 7px; }
+ .mobile-bracket-routes > div { display:grid;gap:4px;max-height:215px;overflow:auto;padding:3px; }
+ .mobile-bracket-routes button { justify-content:flex-start;text-align:left;min-height:42px;padding:4px 7px;font-size:12px; }
+ .mobile-bracket-routes [aria-pressed=true] { border-color:#b7cea8; }
+
+ .replay-grid,.match-form,.bot-panels,.timeline-bots { grid-template-columns:minmax(0,1fr); }
+ .replay-strip .replay-arrow { display:none; }
+ .replay-moves { min-width:0;scrollbar-width:none; }
+ .replay-moves button { min-height:40px; }
+ .replay-actions button { min-height:43px; }
+ .lab-table { display:block;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain; }
+ .device-days .lab-table { display:table; }
+ .lab-card,.timeline-card,.league-report { overflow-wrap:anywhere; }
+ .device-form { grid-template-columns:minmax(0,1fr); }
+ .gen-config { grid-template-columns:minmax(0,1fr); }
+ .generation-submit .primary { margin:0; }
+ .hall-room { min-height:258px; }
+ .hall-room .hall-figure { object-fit:contain; }
+ .hall-room-name { font-size:clamp(13px,4.3vw,25px); }
+ .hall-reset { min-height:38px; }
+ .mobile-hall-titles { display:flex;gap:5px;overflow:auto;scrollbar-width:none;margin:6px 0 9px; }
+ .mobile-hall-titles .option { flex:none;min-height:44px;font-size:12px;padding:4px 7px; }
+ .mobile-hall-titles .title-art { width:23px;height:23px; }
+ .hall-disclosure,.hall-card { min-width:0;overflow-wrap:anywhere; }
+ .family-descendants { grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); }
+ .family-heading { flex-wrap:wrap; }
+ .sandbox .tabs { min-width:0;flex-wrap:wrap; }
+ .sandbox .gene-pair { grid-template-columns:minmax(0,1fr) 60px; }
+}
+
+@media (max-width:355px) {
+ .profile-modes .option { font-size:11px; }
+ .profile-modes .pc-icon { width:15px;height:15px; }
+ .puzzle-stats .pc-icon { display:none; }
+ .pc-end-actions { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:759px) and (max-height:510px) and (orientation:landscape),
+       (max-width:950px) and (max-height:510px) and (pointer:coarse) and (orientation:landscape) {
+ :root { --phone-header:calc(46px + var(--phone-safe-top));--phone-dock:calc(52px + var(--phone-safe-bottom)); }
+ body header .bar { min-height:45px;padding-block:0; }
+ .mobile-dock { padding-block:3px max(3px,var(--phone-safe-bottom)); }
+ .mobile-dock :is(button,#hamburger) { min-height:44px; }
+ main:not([hidden]),main.analysing:not([hidden]) {
+  grid-template-columns:minmax(0,min(46vw,max(173px,calc(100svh - var(--phone-header) - var(--phone-dock) - 77px)))) minmax(0,1fr);
+  gap:10px;align-items:center;margin-block:5px 10px;
+ }
+ main .player { min-height:29px; }
+ main .player .avatar { width:28px;height:28px; }
+ main .player .mobile-player-meta { display:none; }
+ main .timer { font-size:18px;min-width:64px;padding-block:2px; }
+}

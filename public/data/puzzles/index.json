@@ -1,0 +1,167 @@
+{
+ "version": "lichess-puzzles-v1",
+ "source": "Lichess puzzle database, https://database.lichess.org/#puzzles",
+ "license": "CC0 1.0",
+ "about": "Задачи Lichess: moves[0] — ход соперника, дальше решение и ответы по очереди. Отобраны scripts/puzzles/select.py, проверены ядром scripts/puzzles/check.cjs.",
+ "databaseSha256": "5ca83388981ff2f480ebc2e18f532bef820ec89312ec0583cd5c19a9d52ef12a",
+ "rowsRead": 6217718,
+ "count": 5886,
+ "buckets": [
+  {
+   "file": "r0400.json",
+   "min": 400,
+   "max": 599,
+   "count": 300
+  },
+  {
+   "file": "r0600.json",
+   "min": 600,
+   "max": 799,
+   "count": 335
+  },
+  {
+   "file": "r0800.json",
+   "min": 800,
+   "max": 999,
+   "count": 527
+  },
+  {
+   "file": "r1000.json",
+   "min": 1000,
+   "max": 1199,
+   "count": 618
+  },
+  {
+   "file": "r1200.json",
+   "min": 1200,
+   "max": 1399,
+   "count": 607
+  },
+  {
+   "file": "r1400.json",
+   "min": 1400,
+   "max": 1599,
+   "count": 673
+  },
+  {
+   "file": "r1600.json",
+   "min": 1600,
+   "max": 1799,
+   "count": 570
+  },
+  {
+   "file": "r1800.json",
+   "min": 1800,
+   "max": 1999,
+   "count": 532
+  },
+  {
+   "file": "r2000.json",
+   "min": 2000,
+   "max": 2199,
+   "count": 464
+  },
+  {
+   "file": "r2200.json",
+   "min": 2200,
+   "max": 2399,
+   "count": 360
+  },
+  {
+   "file": "r2400.json",
+   "min": 2400,
+   "max": 2599,
+   "count": 300
+  },
+  {
+   "file": "r2600.json",
+   "min": 2600,
+   "max": 2799,
+   "count": 300
+  },
+  {
+   "file": "r2800.json",
+   "min": 2800,
+   "max": 2999,
+   "count": 300
+  }
+ ],
+ "themes": {
+  "advancedPawn": 469,
+  "advantage": 1662,
+  "anastasiaMate": 8,
+  "arabianMate": 5,
+  "attackingF2F7": 174,
+  "attraction": 293,
+  "backRankMate": 222,
+  "balestraMate": 3,
+  "bishopEndgame": 100,
+  "blindSwineMate": 6,
+  "bodenMate": 6,
+  "capturingDefender": 35,
+  "castling": 3,
+  "clearance": 196,
+  "collinearMove": 12,
+  "cornerMate": 11,
+  "crushing": 2435,
+  "defensiveMove": 500,
+  "deflection": 309,
+  "discoveredAttack": 284,
+  "discoveredCheck": 220,
+  "doubleBishopMate": 2,
+  "doubleCheck": 166,
+  "dovetailMate": 3,
+  "enPassant": 12,
+  "endgame": 2938,
+  "epauletteMate": 21,
+  "exposedKing": 280,
+  "fork": 551,
+  "hangingPiece": 261,
+  "hookMate": 8,
+  "interference": 164,
+  "intermezzo": 180,
+  "killBoxMate": 6,
+  "kingsideAttack": 480,
+  "knightEndgame": 67,
+  "long": 1849,
+  "master": 795,
+  "masterVsMaster": 70,
+  "mate": 1771,
+  "mateIn1": 785,
+  "mateIn2": 665,
+  "mateIn3": 266,
+  "mateIn4": 43,
+  "mateIn5": 12,
+  "middlegame": 2562,
+  "morphysMate": 3,
+  "oneMove": 787,
+  "opening": 386,
+  "operaMate": 41,
+  "pawnEndgame": 361,
+  "pillsburysMate": 47,
+  "pin": 340,
+  "promotion": 210,
+  "queenEndgame": 189,
+  "queenRookEndgame": 36,
+  "queensideAttack": 190,
+  "quietMove": 395,
+  "rookEndgame": 335,
+  "sacrifice": 592,
+  "short": 2467,
+  "skewer": 209,
+  "smotheredMate": 160,
+  "superGM": 5,
+  "swallowstailMate": 6,
+  "trappedPiece": 166,
+  "triangleMate": 10,
+  "underPromotion": 1,
+  "veryLong": 765,
+  "vukovicMate": 1,
+  "xRayAttack": 33,
+  "zugzwang": 190
+ },
+ "checked": {
+  "by": "scripts/puzzles/check.cjs",
+  "dropped": 0
+ }
+}

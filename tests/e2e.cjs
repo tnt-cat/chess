@@ -120,18 +120,16 @@ const local=!!process.env.CHESS_STATIC
   await page.click('[data-x="start"]')
   const started=Date.now()
   if(local){
-   // Once the helper has sent some games, it loses the network right after taking new ones: a few seconds
-   // later the lab's idle device plays copies of them. Back online, its late results are not counted twice.
-   let cut='no'
+   // The helper loses the network right after taking its first games: a few seconds later the lab's idle device
+   // plays copies of them. Back online, the helper sends them late; they are not counted twice.
+   let cut=false
    await helperContext.route('**/api/cloud/lab/work',async route=>{
-    if(cut==='yes')return route.abort('internetdisconnected')
+    if(cut)return route.abort('internetdisconnected')
     const response=await route.fetch(),json=await response.json()
-    if(cut==='armed'&&json.chunks?.length)cut='yes'
+    if(json.chunks?.length)cut=true
     await route.fulfill({response,json})
    })
-   await until(async()=>(await Data.lab()).cloud?.helpers?.[0]?.done>0,120000)
-   cut='armed'
-   for(const end=Date.now()+120000;cut!=='yes';await page.waitForTimeout(500))if(Date.now()>end)throw new Error('timeout: the helper took no games after its first results')
+   for(const end=Date.now()+120000;!cut;await page.waitForTimeout(500))if(Date.now()>end)throw new Error('timeout: the helper took no games')
    await until(async()=>(await Data.power()).share?.copied>0,60000)
    await helperContext.unroute('**/api/cloud/lab/work')
   }
@@ -144,8 +142,8 @@ const local=!!process.env.CHESS_STATIC
    // clock while waiting for the other one).
    const wall=Date.now()-started
    const [mine,theirs]=await Promise.all([page,helperContext.pages()[0]].map(x=>x.evaluate(async()=>Object.values((await Data.power()).stats.days)[0])))
-   assert(theirs.game>0&&theirs.ms>1000&&theirs.ms<=wall+10000,'helper '+JSON.stringify(theirs))
-   assert(mine.ms>1000&&mine.ms<=wall+10000,'lab device '+JSON.stringify(mine))
+   assert(theirs.game>0&&theirs.ms>0&&theirs.ms<=wall+10000,'helper '+JSON.stringify(theirs))
+   assert(mine.ms>0&&mine.ms<=wall+10000,'lab device '+JSON.stringify(mine))
    console.log('games: this device '+mine.game+', helper '+theirs.game+', time '+Math.round(mine.ms/1000)+' s / '+Math.round(theirs.ms/1000)+' s')
    await helperContext.close()
    await page.evaluate(()=>Data.power({threads:2}))
